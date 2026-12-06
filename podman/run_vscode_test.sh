@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run the extension in VS Code (Xvfb) inside the stack's pod, with no network, and run test/vscode/suite.cjs.
 # Needs podman/stack.sh start. Screenshots and logs go to $OUT (default /tmp/pyri-vscode-test).
+# CAMERA_VIEW=mjpeg|pixijs: the camera view mode (setting pyri.cameraView, default mjpeg).
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(dirname "$here")"
@@ -9,6 +10,6 @@ rm -rf "$out"; mkdir -p "$out"
 podman image exists localhost/pyri-vscode-test:latest || \
     podman build -t localhost/pyri-vscode-test:latest -f "$here/Containerfile.vscode" "$here"
 podman run --rm --pod pyri-vscode-stack --shm-size=1g -v "$repo:/w:Z" -v "$out:/out:Z" -w /w \
-    -e PYRI_TEST_OUT=/out localhost/pyri-vscode-test:latest \
+    -e PYRI_TEST_OUT=/out -e PYRI_CAMERA_VIEW="${CAMERA_VIEW:-mjpeg}" localhost/pyri-vscode-test:latest \
     sh -c 'dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" node test/vscode/run.cjs 2>&1 | tee /out/vscode_test.txt'
 echo "Screenshots and logs: $out"

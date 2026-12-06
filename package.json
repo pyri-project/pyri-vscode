@@ -26,6 +26,19 @@
           "type": "string",
           "default": "http://localhost:8000/",
           "description": "URL of the PyRI WebUI server (pyri-webui-server, started by pyri-core)"
+        },
+        "pyri.cameraView": {
+          "type": "string",
+          "enum": [
+            "mjpeg",
+            "pixijs"
+          ],
+          "default": "mjpeg",
+          "enumDescriptions": [
+            "An <img> per camera, streaming MJPEG from a local server in the extension host",
+            "PyRI's own image view (PixiJS, WebGL) in the panel tab, with frames sent over webview messages"
+          ],
+          "description": "How camera viewer panels show frames. Takes effect when VS Code reloads."
         }
       }
     },

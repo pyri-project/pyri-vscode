@@ -25,8 +25,10 @@ What you get in VS Code:
 - **Blockly procedures open in a VS Code Blockly editor** (`pyri:/procedures/<name>.blockly`, a custom text
   editor). It's a parallel JS version of the WebUI's Blockly editor, with Blockly running in the webview and PyRI's
   blocks and toolbox from the server. Dirty state, Save, Revert and Undo are VS Code's own; Run saves first.
-- The other PyRI panels (Welcome, Jogging, Main program, Cameras, and Devices/Procedures/Globals/Output for
-  comparison) open as **editor tabs that mirror the unchanged PyRI components**. Jogging works from the
+- The other PyRI panels (Welcome, Jogging, Main program, Cameras, camera viewers, and Devices/Procedures/Globals/
+  Output for comparison) open as **editor tabs that mirror the unchanged PyRI components**.
+- **Camera viewers** show the live camera in either of two modes (setting `pyri.cameraView`): `mjpeg` (default), an
+  `<img>` streaming from a small local MJPEG server, or `pixijs`, PyRI's own PixiJS image view running in the tab. Jogging works from the
   tab: Enable Jog, then holding J1- moves the sim robot, which stops on release.
 
 ## Run it
@@ -34,6 +36,8 @@ What you get in VS Code:
    `pyri-integration-tests/podman/run_tests.sh --browser`
 2. `podman/stack.sh start`: the stack in the pod `pyri-vscode-stack`, with no network.
 3. `podman/run_vscode_test.sh`: VS Code + the extension + the suite (screenshots in /tmp/pyri-vscode-test).
+   `CAMERA_VIEW=pixijs podman/run_vscode_test.sh` tests the other camera view mode.
+   `podman/node.sh node test/camera_mjpeg.mjs` tests the MJPEG stream without VS Code.
    `podman/run_mirror_test.sh` runs the browser-only mirror test.
 4. To try it interactively in a desktop VS Code, point `pyri.serverUrl` at a running pyri-webui-server and open
    this folder with `code --extensionDevelopmentPath=.` (`npm install` first, in a node container). Not tried yet.
@@ -139,8 +143,7 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
 ### Limits found (not fixed)
 - ~~Blockly editor~~: fixed by the parallel Blockly editor (below). The mirrored WebUI panel couldn't work: its
   workspace is an `<iframe>` that the Python component drives through the iframe's window.
-- **Camera viewer**: not tested yet (it needs canvas/pixi.js, likely another client island). The Cameras list only
-  fills on "Refresh Table", as in the browser.
+- ~~Camera viewer~~: works now (below). The Cameras list only fills on "Refresh Table", as in the browser.
 - The first-ever VS Code test run had one renderer crash (code 133) in Xvfb. It didn't come back in the next 7
   runs.
 - Webview CSS is the WebUI's Bootstrap 4 light theme, so the tabs don't follow VS Code's dark theme.
@@ -167,3 +170,26 @@ as a VS Code **custom text editor** for `pyri:/procedures/<name>.blockly`:
   compiles and prints "Hello from Blockly"; close and reopen loads the 3 blocks back.
 - Not done: VS Code's undo reloads the whole workspace (scroll position is lost); Blockly's own Ctrl+Z also works
   inside the webview, and the two undo stacks are separate.
+
+### Camera viewers: mjpeg and pixijs modes (passed)
+The vision plugin's camera viewer loads PixiJS and `pyri_image_view.js`, then calls
+`PyriImageView.create(container)` → `showImage(jpegBytes)` / `destroy()`. PixiJS needs WebGL, which jsdom doesn't
+have, so it failed in the runtime ("HTMLCanvasElement.getContext not implemented"). Now:
+- The loader shim skips PixiJS and `pyri_image_view.js` in jsdom, and `runtime/image_view.mjs` installs a stand-in
+  `PyriImageView` with the same API. The plugin's Python (camera loop, frame pacing, Save To Global) runs
+  unchanged. **The normal PyRI WebUI in a browser is unaffected: it still uses PixiJS.**
+- `pyri.cameraView: "mjpeg"` (default): `create()` adds an `<img>` that streams from `runtime/mjpeg_server.mjs`
+  (`multipart/x-mixed-replace`, 127.0.0.1, a free port), and `showImage()` publishes the frame. The DOM mirror
+  carries the `<img>` to the tab, and the tab's browser plays the stream. `showImage()` resolves when the watching
+  clients have taken the frame, or after 200 ms if nobody is watching, which keeps the camera loop paced.
+- `pyri.cameraView: "pixijs"`: `create()` adds an empty placeholder (`data-pyri-island`). In the tab,
+  `media/image_islands.js` runs PyRI's real `pyri_image_view.js` + PixiJS on the mirrored placeholder (the scripts
+  come from the vision wheel in the runtime and the server's deps). `showImage()` sends the frame to the tab that
+  shows the panel as a webview message (binary) and resolves when the tab has shown it. The tab's CSP gets
+  `'unsafe-eval'` in this mode only: PixiJS v8 generates some shader code with `new Function`.
+- Tests: `test/camera_mjpeg.mjs` (Node) reads the stream (about 9-10 fps of 640 px JPEGs), and checks the frame
+  changes when a procedure moves the robot. The VS Code suite opens the sim camera's viewer, as the Cameras panel's
+  Open Preview does, and checks frames keep arriving in the tab: at 10 fps in both modes (apparently the sim
+  camera's rate). PixiJS got WebGL in VS Code under Xvfb (software rendering).
+- Not done: the MJPEG server listens on 127.0.0.1 in the extension host, so remote VS Code setups (SSH, containers)
+  would need `portMapping` or a forwarded port. The pixijs mode doesn't have that problem.

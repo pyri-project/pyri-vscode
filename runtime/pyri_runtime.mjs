@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { loadPyodide } from "pyodide";
+import { MjpegServer } from "./mjpeg_server.mjs";
+import { installImageView, CAMERA_VIEW_MODES } from "./image_view.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -21,9 +23,17 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PyRI</titl
  * "console" (level, text), "output" ([[line, cssClass]...]), "openProcedure" (name, kind).
  */
 export class PyriRuntime extends EventEmitter {
-    constructor(serverUrl) {
+    /**
+     * options.cameraView: "mjpeg" (default) or "pixijs", how camera frames reach the webviews (runtime/image_view.mjs)
+     */
+    constructor(serverUrl, options = {}) {
         super();
         this.serverUrl = new URL(serverUrl).href;
+        this.cameraView = options.cameraView ?? "mjpeg";
+        if (!CAMERA_VIEW_MODES.includes(this.cameraView)) throw new Error(`Unknown camera view ${this.cameraView}`);
+        // pixijs mode: function(islandId, placeholderElement, frameBytes) -> Promise resolved when the frame is shown,
+        // or null if no view shows it (set by the host)
+        this.islandFrameHandler = null;
         this.stylesheets = [];
         this.panels = new Map();
         this.window = null;
@@ -61,6 +71,8 @@ export class PyriRuntime extends EventEmitter {
             output: (json) => this.emit("output", JSON.parse(json)),
             openProcedure: (name, kind) => this.emit("openProcedure", name, kind ?? "pyri"),
         };
+        if (this.cameraView === "mjpeg") this.mjpeg = await new MjpegServer().start();
+        installImageView(this, this.cameraView);
         // index.html loads jQuery before anything else
         win.eval(await (await win.fetch("/deps/jquery/dist/jquery.min.js")).text());
         lap("jsdom page ready");
@@ -84,6 +96,28 @@ export class PyriRuntime extends EventEmitter {
         this.bootstrap = py.pyimport("pyri_vscode_shims.bootstrap");
         this.bootstrap.start(JSON.stringify(this.config));
         lap("PyriWebUIBrowser started");
+    }
+
+    /** pixijs camera view mode: the scripts the webviews run (PixiJS, and the vision plugin's pyri_image_view.js
+     * read from its wheel), or null if the vision plugin isn't installed */
+    async imageViewScripts() {
+        if (!this._imageViewScripts) {
+            this._imageViewScripts = (async () => {
+                const view = this.pyodide.runPython(`
+import importlib.resources, importlib.util
+(importlib.resources.files("pyri.vision_browser.components").joinpath("pyri_image_view.js").read_text(encoding="utf-8")
+ if importlib.util.find_spec("pyri.vision_browser") else None)`);
+                if (!view) return null;
+                const res = await fetch(new URL("deps/pixi.js/dist/pixi.min.js", this.serverUrl));
+                if (!res.ok) throw new Error(`Could not get PixiJS: HTTP ${res.status}`);
+                return { pixi: await res.text(), imageView: view };
+            })();
+        }
+        return this._imageViewScripts;
+    }
+
+    close() {
+        this.mjpeg?.close();
     }
 
     /** Resolves when PyriWebUIBrowser.run() has finished loading (it hides the loading screen) */

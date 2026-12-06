@@ -219,6 +219,36 @@ async function run() {
         ed2.panel.dispose();
         await ext.call("delete_procedure", "vscode_blockly");
     });
+    await check(`camera viewer (${ext.rt.cameraView} mode) shows the sim camera, and the frames update`, async () => {
+        await ext.call("open_camera_viewer", "camera");
+        // Added after loading: the layout shim opens it as a tab
+        const view = await until(() => ext.panels.get("camera_viewer_camera"), 15000, "camera viewer tab");
+        await until(() => view.rendered, 20000, "camera viewer rendered");
+        const probe = () => view.probeCamera();
+        if (ext.rt.cameraView === "mjpeg") {
+            const p = await until(async () => { const r = await probe(); return r.mjpeg[0]?.width > 0 && r; }, 20000, "MJPEG image loaded");
+            assert.equal(p.mjpeg.length, 1);
+            assert.ok(p.mjpeg[0].src.startsWith(ext.rt.mjpeg.origin), p.mjpeg[0].src);
+            assert.equal(p.islands, null);
+            const stream = [...ext.rt.mjpeg.streams.values()][0];
+            const f0 = stream.frames;
+            await sleep(2000);
+            assert.ok(stream.frames - f0 >= 4, `only ${stream.frames - f0} frames in 2 s`);
+            assert.equal(stream.clients.size, 1, "the webview's <img> is the one client");
+            console.log(`camera mjpeg: ${p.mjpeg[0].width} px wide, ${((stream.frames - f0) / 2).toFixed(1)} fps`);
+        } else {
+            const p0 = await until(async () => { const r = await probe(); const s = Object.values(r.islands ?? {})[0];
+                                                 return s?.frames > 0 && s; }, 20000, "PixiJS view showing frames");
+            await sleep(2000);
+            const p1 = Object.values((await probe()).islands)[0];
+            assert.ok(p1.frames - p0.frames >= 4, `only ${p1.frames - p0.frames} frames in 2 s`);
+            assert.ok(p1.width > 0);
+            console.log(`camera pixijs: ${p1.width} px wide, ${((p1.frames - p0.frames) / 2).toFixed(1)} fps`);
+        }
+        await sleep(500);
+        screenshot(`06_camera_${ext.rt.cameraView}`);
+        view.panel.dispose();
+    });
     await check("no runtime load error", async () => assert.equal(runtimeError, null, JSON.stringify(runtimeError)));
 
     console.log("\n" + results.join("\n"));

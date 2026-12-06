@@ -45,7 +45,14 @@ class PyriExtension {
             const { inlineStylesheets } = await import(runtimeUrl("stylesheets.mjs"));
             this.DomMirror = DomMirror;
             this.inlineStylesheets = inlineStylesheets;
-            const rt = this.rt = new PyriRuntime(serverUrl);
+            const cameraView = vscode.workspace.getConfiguration("pyri").get("cameraView");
+            const rt = this.rt = new PyriRuntime(serverUrl, { cameraView });
+            // pixijs camera view: send each frame to the tab showing its panel, if that tab is live
+            rt.islandFrameHandler = (id, el, bytes) => {
+                const panelId = el.closest("[data-pyri-panel-id]")?.getAttribute("data-pyri-panel-id");
+                const view = panelId && this.panels.get(panelId);
+                return view?.panelMirror ? view.sendIslandFrame(id, bytes) : null;
+            };
             rt.on("console", (level, text) => {
                 if (level === "error") this.log.error(text);
                 else if (level === "warn") this.log.warn(text);
@@ -199,7 +206,9 @@ class PanelView {
         this.panel = vscode.window.createWebviewPanel("pyri.panel", info.panel_title, vscode.ViewColumn.Active,
             { enableScripts: true, localResourceRoots: [media] });
         this.panel.iconPath = vscode.Uri.file(path.join(repo, "media", "pyri.svg"));
-        this.panel.webview.html = this._html(media);
+        this.islandSeq = 0;
+        this.islandPending = new Map();
+        this._setHtml(media).catch(e => ext.log.error(`Panel ${info.panel_id}: ${e.stack ?? e}`));
         this.panel.webview.onDidReceiveMessage((m) => this._onMessage(m));
         this.panel.onDidChangeViewState(({ webviewPanel }) => { if (!webviewPanel.visible) this._disposeMirrors(); });
         this.panel.onDidDispose(() => {
@@ -209,13 +218,29 @@ class PanelView {
         });
     }
 
-    _html(media) {
+    async _setHtml(media) {
+        // pixijs camera view: the tab runs PixiJS and PyRI's pyri_image_view.js (media/image_islands.js)
+        const scripts = this.ext.rt.cameraView === "pixijs" ? await this.ext.rt.imageViewScripts() : null;
+        this.panel.webview.html = this._html(media, scripts);
+    }
+
+    _html(media, imageViewScripts) {
         const webview = this.panel.webview;
         const nonce = crypto.randomBytes(16).toString("base64");
-        const server = new URL(this.ext.rt.serverUrl).origin;
+        const rt = this.ext.rt;
+        const server = new URL(rt.serverUrl).origin;
         const client = webview.asWebviewUri(vscode.Uri.joinPath(media, "mirror_client.js"));
+        const islands = webview.asWebviewUri(vscode.Uri.joinPath(media, "image_islands.js"));
+        // mjpeg camera view: the <img> streams come from the runtime's MJPEG server.
+        // pixijs: PixiJS v8 generates some shader code with new Function, so it needs 'unsafe-eval' (this mode only).
+        const imgSrc = [server, rt.mjpeg?.origin, "data:", "blob:", webview.cspSource].filter(Boolean).join(" ");
+        const scriptSrc = [`'nonce-${nonce}'`, webview.cspSource, imageViewScripts ? `'unsafe-eval'` : ""].join(" ");
         const csp = [`default-src 'none'`, `style-src 'unsafe-inline' ${webview.cspSource}`, `font-src data:`,
-                     `img-src ${server} data: blob: ${webview.cspSource}`, `script-src 'nonce-${nonce}' ${webview.cspSource}`];
+                     `img-src ${imgSrc}`, `script-src ${scriptSrc}`];
+        const inline = (code) => code.replace(/<\/script/gi, "<\\/script");
+        const imageViewTags = imageViewScripts ? `<script nonce="${nonce}">${inline(imageViewScripts.pixi)}</script>
+<script nonce="${nonce}">${inline(imageViewScripts.imageView)}</script>
+<script nonce="${nonce}" src="${islands}"></script>` : "";
         return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp.join("; ")}">
 <style>${this.ext.css}</style>
@@ -228,7 +253,9 @@ const vscode = acquireVsCodeApi();
 window.addEventListener("error", (e) => vscode.postMessage({ type: "error", message: String(e.message), source: e.filename + ":" + e.lineno }));
 </script>
 <script nonce="${nonce}" src="${client}"></script>
+${imageViewTags}
 <script nonce="${nonce}">
+const islands = window.PyriImageIslands ? new PyriImageIslands(document.getElementById("mirror")) : null;
 const base = ${JSON.stringify(this.ext.rt.serverUrl)};
 const clients = {
     panel: new PyriMirrorClient(document.getElementById("mirror"), (m) => vscode.postMessage({ target: "panel", event: m }), base),
@@ -249,6 +276,16 @@ function testInput({ text, events }) {
 }
 window.addEventListener("message", (e) => {
     if (e.data.testInput) return testInput(e.data.testInput);
+    if (e.data.islandFrame) {
+        const { id, seq, bytes } = e.data.islandFrame;
+        const done = (shown, error) => vscode.postMessage({ type: "islandShown", seq, shown, error });
+        return islands ? islands.showFrame(id, bytes).then(done, (err) => done(false, String(err))) : done(false);
+    }
+    if (e.data.probe === "camera") {
+        // Test hook: what the camera views show
+        return vscode.postMessage({ type: "probe", mjpeg: [...document.querySelectorAll("#mirror img.pyri-mjpeg-view")]
+            .map(i => ({ complete: i.complete, width: i.naturalWidth, src: i.src })), islands: islands?.stats() ?? null });
+    }
     clients[e.data.target].handle(e.data.message);
     if (!reported && e.data.target === "panel") {
         reported = true;
@@ -262,6 +299,24 @@ new ResizeObserver(() => vscode.postMessage({ type: "size", width: window.innerW
     .observe(document.body);
 vscode.postMessage({ type: "ready" });
 </script></body></html>`;
+    }
+
+    /** pixijs camera view: show a frame in this tab. Resolves when it's shown (or after a timeout). */
+    sendIslandFrame(id, bytes) {
+        const seq = ++this.islandSeq;
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => { this.islandPending.delete(seq); resolve(); }, 2000);
+            this.islandPending.set(seq, () => { clearTimeout(timer); resolve(); });
+            this.panel.webview.postMessage({ islandFrame: { id, seq, bytes: new Uint8Array(bytes) } });
+        });
+    }
+
+    /** For the tests: what the camera views show */
+    probeCamera() {
+        return new Promise((resolve) => {
+            this._probeResolve = resolve;
+            this.panel.webview.postMessage({ probe: "camera" });
+        });
     }
 
     /** For the tests: dispatch events on an element of the webview, found by its text */
@@ -293,6 +348,12 @@ vscode.postMessage({ type: "ready" });
             this.overlayMirror = new this.ext.DomMirror(rt.window, rt.window.document.body, post("overlay"),
                 (n) => rt.isAppNode(n));
             this.mirrors = [this.panelMirror, this.overlayMirror];
+        } else if (m.type === "islandShown") {
+            if (m.error) this.ext.log.warn(`Panel ${this.info.panel_id}: image view: ${m.error}`);
+            this.islandPending.get(m.seq)?.();
+            this.islandPending.delete(m.seq);
+        } else if (m.type === "probe") {
+            this._probeResolve?.(m);
         } else if (m.type === "testInputDone") {
             this._testInputResolve?.(m);
         } else if (m.type === "rendered") {
@@ -595,6 +656,7 @@ async function activate(context) {
 
 function deactivate() {
     for (const view of extension?.panels.values() ?? []) view.panel.dispose();
+    extension?.rt?.close();
 }
 
 module.exports = { activate, deactivate };

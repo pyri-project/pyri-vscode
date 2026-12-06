@@ -14,6 +14,8 @@ const call = async (fn, ...args) => { const r = await b[fn](...args); return r =
 const check = (name) => console.log(`ok: ${name}`);
 
 await b.hook_output();
+// The stack keeps its state between runs (the VS Code suite edits greeting): start from podman/stack.py's value
+await b.set_global("greeting", JSON.stringify("hello"));
 
 let procs = await call("list_procedures");
 assert.ok(procs.some(p => p.name === "hello_vscode" && p.kind === "pyri"), JSON.stringify(procs));

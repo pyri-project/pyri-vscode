@@ -4,11 +4,16 @@ const path = require("node:path");
 const { runTests } = require("@vscode/test-electron");
 
 const repo = path.resolve(__dirname, "..", "..");
+const userDir = (process.env.PYRI_TEST_OUT ?? "/tmp") + "/vscode-user";
+// The camera view mode under test (setting pyri.cameraView)
+fs.mkdirSync(path.join(userDir, "User"), { recursive: true });
+fs.writeFileSync(path.join(userDir, "User", "settings.json"),
+                 JSON.stringify({ "pyri.cameraView": process.env.PYRI_CAMERA_VIEW ?? "mjpeg" }, null, 2));
 runTests({
     vscodeExecutablePath: fs.readFileSync("/opt/vscode-test/executable", "utf8").trim(),
     extensionDevelopmentPath: repo,
     extensionTestsPath: path.join(__dirname, "suite.cjs"),
     launchArgs: ["--disable-extensions", "--no-sandbox", "--disable-gpu", "--disable-workspace-trust",
-                 "--user-data-dir=" + (process.env.PYRI_TEST_OUT ?? "/tmp") + "/vscode-user", "--extensions-dir=/tmp/vscode-ext", "--skip-welcome",
+                 "--user-data-dir=" + userDir, "--extensions-dir=/tmp/vscode-ext", "--skip-welcome",
                  "--skip-release-notes", "--window-size=1600,1000"],
 }).then(() => process.exit(0), (e) => { console.error(`Tests failed: ${e}`); process.exit(1); });
