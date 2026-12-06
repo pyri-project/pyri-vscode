@@ -1,0 +1,14 @@
+/* VS Code look for the mirrored PyRI panels, loaded in the webview tabs after PyRI's own stylesheets. The browser
+   WebUI doesn't load it. Bootstrap 4 (and PyRI's templates) size nearly everything in rem, so the root font size
+   scales the text, buttons, inputs and spacing together: VS Code's UI font size instead of the browser's 16px. */
+html {
+    font-size: var(--vscode-font-size, 13px);
+}
+body {
+    font-family: var(--vscode-font-family, system-ui, sans-serif);
+    font-size: 1rem;
+}
+/* Monospace text (terminal output, code) in VS Code's editor font */
+pre, code, kbd, samp, .text-monospace {
+    font-family: var(--vscode-editor-font-family, monospace);
+}

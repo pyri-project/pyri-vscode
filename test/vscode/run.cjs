@@ -8,7 +8,9 @@ const userDir = (process.env.PYRI_TEST_OUT ?? "/tmp") + "/vscode-user";
 // The camera view mode under test (setting pyri.cameraView)
 fs.mkdirSync(path.join(userDir, "User"), { recursive: true });
 fs.writeFileSync(path.join(userDir, "User", "settings.json"),
-                 JSON.stringify({ "pyri.cameraView": process.env.PYRI_CAMERA_VIEW ?? "mjpeg" }, null, 2));
+                 JSON.stringify({ "pyri.cameraView": process.env.PYRI_CAMERA_VIEW ?? "mjpeg",
+                                 // VS Code's built-in chat (agent host) crashed the renderer in some runs (code 133)
+                                 "chat.disableAIFeatures": true }, null, 2));
 runTests({
     vscodeExecutablePath: fs.readFileSync("/opt/vscode-test/executable", "utf8").trim(),
     extensionDevelopmentPath: repo,

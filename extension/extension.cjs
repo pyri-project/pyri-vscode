@@ -239,6 +239,7 @@ class PanelView {
         const server = new URL(rt.serverUrl).origin;
         const client = webview.asWebviewUri(vscode.Uri.joinPath(media, "mirror_client.js"));
         const islands = webview.asWebviewUri(vscode.Uri.joinPath(media, "image_islands.js"));
+        const vscodeCss = webview.asWebviewUri(vscode.Uri.joinPath(media, "vscode_panel.css"));
         // mjpeg camera view: the <img> streams come from the runtime's MJPEG server.
         // pixijs: PixiJS v8 generates some shader code with new Function, so it needs 'unsafe-eval' (this mode only).
         const imgSrc = [server, rt.mjpeg?.origin, "data:", "blob:", webview.cspSource].filter(Boolean).join(" ");
@@ -252,6 +253,7 @@ class PanelView {
         return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp.join("; ")}">
 <style>${this.ext.css}</style>
+<link rel="stylesheet" href="${vscodeCss}">
 <style>html, body { height: 100%; margin: 0; padding: 0; background: #fff; color: #212529 }
 #mirror { position: relative; height: 100%; overflow: auto } .card-view .card-view-title { width: 9rem }</style>
 </head><body>

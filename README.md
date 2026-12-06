@@ -196,3 +196,12 @@ have, so it failed in the runtime ("HTMLCanvasElement.getContext not implemented
   camera's rate). PixiJS got WebGL in VS Code under Xvfb (software rendering).
 - Not done: the MJPEG server listens on 127.0.0.1 in the extension host, so remote VS Code setups (SSH, containers)
   would need `portMapping` or a forwarded port. The pixijs mode doesn't have that problem.
+
+### VS Code look for the panels
+`media/vscode_panel.css` is loaded in the webview tabs after PyRI's stylesheets (the browser WebUI doesn't load it):
+the root font size becomes VS Code's UI font size (`--vscode-font-size`, 13px, instead of the browser's 16px), and the
+fonts VS Code's. Bootstrap 4 and PyRI's templates size nearly everything in rem, so text, buttons, inputs and spacing
+shrink together. Colors are still Bootstrap's light theme.
+
+The test profile sets `chat.disableAIFeatures`: VS Code's built-in chat (its "agent host") crashed the window's
+renderer (code 133) in 2 of 3 runs, right after the first editor opened. 3 of 3 runs passed with it disabled.
