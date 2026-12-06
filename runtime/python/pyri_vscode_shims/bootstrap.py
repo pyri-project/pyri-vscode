@@ -4,7 +4,7 @@ import json
 import js
 from RobotRaconteur.Client import RRN, RR
 
-from . import layout_shim
+from . import layout_shim, editor_shim
 from .loader_shim import ShimJsLoader
 
 core = None
@@ -26,6 +26,7 @@ def start(config_json):
     async def init_plugins_then_shims():
         await init_plugins()
         layout_shim.install()
+        editor_shim.install()
     core.init_plugins = init_plugins_then_shims
     # run() shows its own errors with pyriShowLoadError (provided by the host)
     core.create_task(core.run())

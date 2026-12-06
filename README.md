@@ -7,7 +7,42 @@ devices) become native side-bar trees, and procedure source opens in normal VS C
 
 The PyRI repositories are not modified. Everything here is shims, a bridge API and the extension.
 
+## Status
+All planned steps work end to end in a real VS Code (1.149, under Xvfb in podman, with no network) against the
+mini sim and pyri-core: the suite in `test/vscode/suite.cjs` passes 20 checks, and was green in 3 runs in a row.
+Screenshots are in `docs/screenshots/`.
+
+What you get in VS Code:
+- A PyRI activity-bar container with native **Procedures**, **Globals**, **Devices** and **Panels** trees.
+  Procedures has New, Run, Copy, Delete and Stop All; Globals has Edit Value; Devices shows status icons and state
+  flags, polled every second.
+- **PyRI procedures open in a normal text editor** (`pyri:/procedures/<name>.py`), with Run and Stop All in the
+  editor title. Saving writes to variable_storage. Sandbox functions get completion, hover and signature help.
+- **Globals open as JSON in a normal editor** (`pyri:/globals/<name>.json`). Saving sets the value (string and
+  numeric types).
+- Procedure output goes to the **PyRI Output channel** and a completion notification. The status bar shows the
+  connection and has a Stop All button.
+- The other PyRI panels (Welcome, Jogging, Main program, Cameras, Blockly editors, and Devices/Procedures/Globals/
+  Output for comparison) open as **editor tabs that mirror the unchanged PyRI components**. Jogging works from the
+  tab: Enable Jog, then holding J1- moves the sim robot, which stops on release.
+
+## Run it
+1. Set up the pyri-integration-tests browser image and WebUI static data once:
+   `pyri-integration-tests/podman/run_tests.sh --browser`
+2. `podman/stack.sh start`: the stack in the pod `pyri-vscode-stack`, with no network.
+3. `podman/run_vscode_test.sh`: VS Code + the extension + the suite (screenshots in /tmp/pyri-vscode-test).
+   `podman/run_mirror_test.sh` runs the browser-only mirror test.
+4. To try it interactively in a desktop VS Code, point `pyri.serverUrl` at a running pyri-webui-server and open
+   this folder with `code --extensionDevelopmentPath=.` (`npm install` first, in a node container). Not tried yet.
+
 ## Layout
+- `extension/extension.cjs`: the extension (plain CommonJS, no build). Trees, the `pyri:` file system, commands,
+  status bar, Output channel, sandbox-function language features, and the webview tabs.
+- `runtime/pyri_runtime.mjs`: the shared runtime (jsdom + Pyodide + the unchanged PyRI WebUI).
+- `runtime/dom_mirror.mjs`, `media/mirror_client.js`: the DOM mirror. `runtime/stylesheets.mjs`: self-contained CSS
+  for the webviews.
+- `runtime/python/pyri_vscode_shims/`: the only PyRI-facing code. `loader_shim`, `layout_shim`, `editor_shim`,
+  `bootstrap` (starts `PyriWebUIBrowser` with the shims), `bridge` (the API for the native UI).
 - `podman/stack.sh start|stop|logs`: the PyRI stack (mini sim headless, pyri-core, pyri-webui-server on :8000, sim
   devices added) in the pod `pyri-vscode-stack`, with no network. It reuses the pyri-integration-tests browser image
   and its WebUI static data directory.
@@ -71,3 +106,40 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
   robot's J1, which stops on release. Screenshots go in /tmp/pyri-vscode-mirror-test.
 - The Devices/Procedures/Globals tables use bootstrap-table's card view. That's PyRI's own setting
   (`"cardView": True`), not a mirror problem.
+
+### Steps 5-7: the extension in VS Code (passed)
+- The runtime starts in the extension host in about 5 s (the ESM runtime is loaded with dynamic `import()` from the
+  CommonJS extension).
+- Layout shim placement: panels with a native replacement (Devices, Procedures, Globals, Output) aren't opened as
+  tabs, but they're in the Panels tree. Other panels open as tabs when PyRI selects them, or when they're added after
+  loading (Golden Layout shows new items itself; `open_blockly_editor_panel` relies on that).
+- Editor shim: `procedure_pyri_component.open_pyri_editor_panel` is replaced, so the WebUI's own open paths (the
+  Procedures panel, New PyRI procedure) open a VS Code editor.
+- Webview tabs aren't kept alive while hidden: the mirror is disposed and rebuilt from a snapshot when the tab is
+  shown again. A tab only costs runtime work while it's visible.
+- Dialogs, modals and toasts appended to `<body>` are mirrored into every open tab (an overlay mirror per tab).
+- Bug found and fixed: Vue 2 replaces the mount element `#pyri-webui-browser-app`, so "body minus the app" has to
+  look for the layout element (`PyriRuntime.isAppNode`). Before the fix, every tab showed all the panels under a
+  modal backdrop.
+- A test hook in the webview dispatches DOM events on an element found by its text, so the suite drives the real
+  webview → extension → runtime path (no OS-level input in the test).
+
+### Changes from the plan
+- **Sandbox functions use the extension's own completion, hover and signature-help providers** (from
+  `/sandbox_functions/all_functions.json`), not a generated `.pyi` stub for Pylance. Pylance may not analyze
+  documents on a custom `pyri:` scheme, and it can't be installed offline in the test image. A stub (as
+  `__builtins__.pyi`) would need the procedures to be real files.
+- No `.vsix` yet; the extension runs from the folder (`--extensionDevelopmentPath`).
+
+### Limits found (not fixed)
+- **Blockly editor**: the tab shows the PyRI toolbar (Save, Run, Stop All), but the workspace is an `<iframe>` to
+  `/pyri_blockly_workspace.html` that the Python component drives through the iframe's window. jsdom doesn't load
+  it, and the webview blocks it (CSP). It needs a "client island": run that page in the webview and relay its
+  messages. The WebUI's Monaco editor is the same kind of iframe, but the editor shim replaces it.
+- **Camera viewer**: not tested yet (it needs canvas/pixi.js, likely another client island). The Cameras list only
+  fills on "Refresh Table", as in the browser.
+- The first-ever VS Code test run had one renderer crash (code 133) in Xvfb. It didn't come back in the next 7
+  runs.
+- Webview CSS is the WebUI's Bootstrap 4 light theme, so the tabs don't follow VS Code's dark theme.
+- Overlays show in every open tab, not only the one the user is using.
+- All panels share one jsdom viewport size (the active tab's size).

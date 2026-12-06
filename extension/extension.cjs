@@ -1,0 +1,584 @@
+// PyRI in VS Code (prototype). One shared runtime (runtime/pyri_runtime.mjs: Pyodide + jsdom running the unchanged
+// PyRI WebUI) in the extension host, shown through:
+// - native views: Procedures, Globals, Devices and Panels trees, status bar, "PyRI" Output channel;
+// - normal editors: pyri:/procedures/<name>.py and pyri:/globals/<name>.json (FileSystemProvider);
+// - webview tabs that mirror the other PyRI panels (Jog, Program, Welcome, Cameras, Blockly...) with the DOM mirror.
+const vscode = require("vscode");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { pathToFileURL } = require("node:url");
+
+const repo = path.dirname(__dirname);
+const runtimeUrl = (f) => pathToFileURL(path.join(repo, "runtime", f)).href;
+
+// PyRI panels that have a native VS Code replacement: not opened as tabs unless asked for (Show Panel)
+const NATIVE_PANELS = new Set(["devices", "procedure_list", "globals_list", "procedure_output"]);
+
+class PyriExtension {
+    constructor(context) {
+        this.context = context;
+        this.output = vscode.window.createOutputChannel("PyRI");
+        this.log = vscode.window.createOutputChannel("PyRI Runtime", { log: true });
+        this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+        this.stopStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+        this.panels = new Map(); // panel_id -> PanelView
+        this.loaded = false;
+        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus);
+        this.ready = this._start();
+    }
+
+    _setStatus(text, tooltip, error = false) {
+        this.status.text = text;
+        this.status.tooltip = tooltip;
+        this.status.command = "pyri.showRuntimeLog";
+        this.status.backgroundColor = error ? new vscode.ThemeColor("statusBarItem.errorBackground") : undefined;
+        this.status.show();
+    }
+
+    async _start() {
+        const serverUrl = vscode.workspace.getConfiguration("pyri").get("serverUrl");
+        this._setStatus("$(sync~spin) PyRI", `Starting the PyRI runtime (${serverUrl})`);
+        try {
+            const { PyriRuntime } = await import(runtimeUrl("pyri_runtime.mjs"));
+            const { DomMirror } = await import(runtimeUrl("dom_mirror.mjs"));
+            const { inlineStylesheets } = await import(runtimeUrl("stylesheets.mjs"));
+            this.DomMirror = DomMirror;
+            this.inlineStylesheets = inlineStylesheets;
+            const rt = this.rt = new PyriRuntime(serverUrl);
+            rt.on("console", (level, text) => {
+                if (level === "error") this.log.error(text);
+                else if (level === "warn") this.log.warn(text);
+                else this.log.info(text);
+            });
+            rt.on("loadError", (e) => {
+                this.log.error(`${e.title}\n${e.details}`);
+                this._setStatus("$(error) PyRI", e.title, true);
+                vscode.window.showErrorMessage(`PyRI: ${e.title}`, "Show Log").then(a => a && this.log.show());
+            });
+            rt.on("output", (lines) => { for (const [line] of lines) this.output.appendLine(line); });
+            rt.on("openProcedure", (name) => this.openProcedureEditor(name));
+            rt.on("panelAdded", (info) => {
+                this.panelsTree?.refresh();
+                // Golden Layout shows a panel added after loading (an editor the user opened): open its tab
+                if (this.loaded && !NATIVE_PANELS.has(info.panel_id)) this.showPanel(info.panel_id);
+            });
+            rt.on("panelSelected", (id) => { if (this.loaded || !NATIVE_PANELS.has(id)) this.showPanel(id); });
+            await rt.start();
+            await rt.waitLoaded();
+            this.bridge = rt.pyodide.pyimport("pyri_vscode_shims.bridge");
+            await this.bridge.hook_output();
+            this.css = await inlineStylesheets(rt.stylesheets);
+            this.loaded = true;
+            this._setStatus("$(plug) PyRI", `Connected to ${serverUrl}`);
+            this.stopStatus.text = "$(debug-stop) Stop All";
+            this.stopStatus.tooltip = "Stop all PyRI procedures and the program";
+            this.stopStatus.command = "pyri.stopAll";
+            this.stopStatus.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+            this.stopStatus.show();
+            this.loadSandboxFunctions().catch(e => this.log.warn(`Sandbox functions: ${e.message}`));
+            return this;
+        } catch (e) {
+            this.log.error(e.stack ?? String(e));
+            this._setStatus("$(error) PyRI", `The PyRI runtime failed: ${e.message}`, true);
+            throw e;
+        }
+    }
+
+    async call(fn, ...args) {
+        await this.ready;
+        const r = await this.bridge[fn](...args);
+        return typeof r === "string" ? JSON.parse(r) : r;
+    }
+
+    // --- Panels (webview tabs mirroring the PyRI panels)
+
+    async showPanel(panelId) {
+        await this.ready;
+        const info = this.rt.panels.get(panelId);
+        if (!info) throw new Error(`No PyRI panel ${panelId}`);
+        let view = this.panels.get(panelId);
+        if (view) { view.panel.reveal(); return view; }
+        view = new PanelView(this, info);
+        this.panels.set(panelId, view);
+        return view;
+    }
+
+    // --- Procedures in editors
+
+    async openProcedureEditor(name) {
+        const doc = await vscode.workspace.openTextDocument(procedureUri(name));
+        await vscode.window.showTextDocument(doc, { preview: false });
+    }
+
+    async runProcedure(name) {
+        this.output.show(true);
+        this.output.appendLine(`--- Run ${name}`);
+        const res = await this.call("run_procedure", name);
+        if (res.ok) {
+            vscode.window.showInformationMessage(`PyRI: procedure ${name} complete` +
+                (res.printed.length ? `: ${res.printed.slice(0, 3).join(" | ")}` : ""));
+        } else {
+            this.output.appendLine(res.traceback);
+            vscode.window.showErrorMessage(`PyRI: procedure ${name} failed: ${res.error}`);
+        }
+        return res;
+    }
+
+    // --- Sandbox functions: completion, hover and signature help in pyri: Python documents
+
+    async loadSandboxFunctions() {
+        const res = await fetch(new URL("sandbox_functions/all_functions.json", this.rt.serverUrl));
+        const funcs = (await res.json()).all_functions;
+        this.sandboxFunctions = new Map(funcs.map(f => [f.name, f]));
+        const selector = { scheme: "pyri", language: "python" };
+        const md = (f) => new vscode.MarkdownString().appendCodeblock(f.full_signature, "python").appendMarkdown("\n\n" + f.docstring);
+        this.context.subscriptions.push(
+            vscode.languages.registerCompletionItemProvider(selector, {
+                provideCompletionItems: () => funcs.map(f => {
+                    const item = new vscode.CompletionItem(f.name, vscode.CompletionItemKind.Function);
+                    item.detail = f.full_signature;
+                    item.documentation = md(f);
+                    item.insertText = new vscode.SnippetString(`${f.name}($0)`);
+                    item.command = { command: "editor.action.triggerParameterHints", title: "" };
+                    return item;
+                }),
+            }),
+            vscode.languages.registerHoverProvider(selector, {
+                provideHover: (doc, pos) => {
+                    const range = doc.getWordRangeAtPosition(pos);
+                    const f = range && this.sandboxFunctions.get(doc.getText(range));
+                    return f ? new vscode.Hover(md(f), range) : undefined;
+                },
+            }),
+            vscode.languages.registerSignatureHelpProvider(selector, {
+                provideSignatureHelp: (doc, pos) => {
+                    const before = doc.lineAt(pos.line).text.slice(0, pos.character);
+                    // The innermost call that is still open
+                    let depth = 0, commas = 0;
+                    for (let i = before.length - 1; i >= 0; i--) {
+                        const c = before[i];
+                        if (c === ")") depth++;
+                        else if (c === "(" && depth > 0) depth--;
+                        else if (c === "," && depth === 0) commas++;
+                        else if (c === "(" && depth === 0) {
+                            const m = before.slice(0, i).match(/([A-Za-z_][A-Za-z0-9_]*)\s*$/);
+                            const f = m && this.sandboxFunctions.get(m[1]);
+                            if (!f) return undefined;
+                            const sig = new vscode.SignatureInformation(f.full_signature, md(f));
+                            const params = f.full_signature.slice(f.full_signature.indexOf("(") + 1, -1)
+                                .split(",").map(s => s.trim()).filter(Boolean);
+                            sig.parameters = params.map(p => new vscode.ParameterInformation(p));
+                            const help = new vscode.SignatureHelp();
+                            help.signatures = [sig];
+                            help.activeSignature = 0;
+                            help.activeParameter = Math.min(commas, Math.max(params.length - 1, 0));
+                            return help;
+                        }
+                    }
+                    return undefined;
+                },
+            }, "(", ","));
+    }
+}
+
+// --- One webview tab mirroring one PyRI panel
+
+class PanelView {
+    constructor(ext, info) {
+        this.ext = ext;
+        this.info = info;
+        this.mirrors = [];
+        const media = vscode.Uri.file(path.join(repo, "media"));
+        this.panel = vscode.window.createWebviewPanel("pyri.panel", info.panel_title, vscode.ViewColumn.Active,
+            { enableScripts: true, localResourceRoots: [media] });
+        this.panel.iconPath = vscode.Uri.file(path.join(repo, "media", "pyri.svg"));
+        this.panel.webview.html = this._html(media);
+        this.panel.webview.onDidReceiveMessage((m) => this._onMessage(m));
+        this.panel.onDidChangeViewState(({ webviewPanel }) => { if (!webviewPanel.visible) this._disposeMirrors(); });
+        this.panel.onDidDispose(() => {
+            this._disposeMirrors();
+            ext.panels.delete(info.panel_id);
+            if (info.closeable) ext.bridge.close_panel(info.panel_id);
+        });
+    }
+
+    _html(media) {
+        const webview = this.panel.webview;
+        const nonce = crypto.randomBytes(16).toString("base64");
+        const server = new URL(this.ext.rt.serverUrl).origin;
+        const client = webview.asWebviewUri(vscode.Uri.joinPath(media, "mirror_client.js"));
+        const csp = [`default-src 'none'`, `style-src 'unsafe-inline' ${webview.cspSource}`, `font-src data:`,
+                     `img-src ${server} data: blob: ${webview.cspSource}`, `script-src 'nonce-${nonce}' ${webview.cspSource}`];
+        return `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp.join("; ")}">
+<style>${this.ext.css}</style>
+<style>html, body { height: 100%; margin: 0; padding: 0; background: #fff; color: #212529 }
+#mirror { position: relative; height: 100%; overflow: auto } .card-view .card-view-title { width: 9rem }</style>
+</head><body>
+<div id="mirror" class="pyri-vscode-panel"></div><div id="overlay"></div>
+<script nonce="${nonce}">
+const vscode = acquireVsCodeApi();
+window.addEventListener("error", (e) => vscode.postMessage({ type: "error", message: String(e.message), source: e.filename + ":" + e.lineno }));
+</script>
+<script nonce="${nonce}" src="${client}"></script>
+<script nonce="${nonce}">
+const base = ${JSON.stringify(this.ext.rt.serverUrl)};
+const clients = {
+    panel: new PyriMirrorClient(document.getElementById("mirror"), (m) => vscode.postMessage({ target: "panel", event: m }), base),
+    overlay: new PyriMirrorClient(document.getElementById("overlay"), (m) => vscode.postMessage({ target: "overlay", event: m }), base),
+};
+let reported = false;
+// Test hook (test/vscode/suite.cjs): dispatch DOM events on the element with the given text, as a user's input
+// would, so they go through the mirror client to the runtime
+function testInput({ text, events }) {
+    const els = [...document.querySelectorAll("#mirror button, #mirror label, #mirror a")];
+    const el = els.find(e => e.textContent.trim() === text);
+    if (!el) return vscode.postMessage({ type: "testInputDone", ok: false, text });
+    for (const type of events) {
+        const init = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true };
+        el.dispatchEvent(type.startsWith("pointer") ? new PointerEvent(type, init) : new MouseEvent(type, init));
+    }
+    vscode.postMessage({ type: "testInputDone", ok: true, text });
+}
+window.addEventListener("message", (e) => {
+    if (e.data.testInput) return testInput(e.data.testInput);
+    clients[e.data.target].handle(e.data.message);
+    if (!reported && e.data.target === "panel") {
+        reported = true;
+        const m = document.getElementById("mirror");
+        vscode.postMessage({ type: "rendered", nodes: m.getElementsByTagName("*").length, height: m.scrollHeight,
+                             text: m.textContent.replace(/\\s+/g, " ").trim().slice(0, 80),
+                             overlayNodes: document.getElementById("overlay").getElementsByTagName("*").length });
+    }
+});
+new ResizeObserver(() => vscode.postMessage({ type: "size", width: window.innerWidth, height: window.innerHeight }))
+    .observe(document.body);
+vscode.postMessage({ type: "ready" });
+</script></body></html>`;
+    }
+
+    /** For the tests: dispatch events on an element of the webview, found by its text */
+    testInput(text, events) {
+        return new Promise((resolve) => {
+            this._testInputResolve = resolve;
+            this.panel.webview.postMessage({ testInput: { text, events } });
+        });
+    }
+
+    _disposeMirrors() {
+        for (const m of this.mirrors) m.dispose();
+        this.mirrors = [];
+        this.panelMirror = this.overlayMirror = null;
+        this.rendered = null;
+    }
+
+    _onMessage(m) {
+        const rt = this.ext.rt;
+        if (m.type === "ready") {
+            // A new webview document (first show, or shown again after being hidden): start from a snapshot
+            this._disposeMirrors();
+            this.rendered = null;
+            const post = (target) => (message) => this.panel.webview.postMessage({ target, message });
+            const root = rt.panelRoot(this.info.panel_id);
+            if (!root) return;
+            this.panelMirror = new this.ext.DomMirror(rt.window, root, post("panel"));
+            // Dialogs, modals and toasts are added to <body>, outside the panels
+            this.overlayMirror = new this.ext.DomMirror(rt.window, rt.window.document.body, post("overlay"),
+                (n) => rt.isAppNode(n));
+            this.mirrors = [this.panelMirror, this.overlayMirror];
+        } else if (m.type === "testInputDone") {
+            this._testInputResolve?.(m);
+        } else if (m.type === "rendered") {
+            this.rendered = m;
+            this.ext.log.info(`Panel ${this.info.panel_id} rendered: ${m.nodes} elements, ${m.height} px: ${m.text}`);
+        } else if (m.type === "error") {
+            this.ext.log.error(`Panel ${this.info.panel_id} webview error: ${m.message} (${m.source})`);
+            this.errors = [...(this.errors ?? []), m];
+        } else if (m.type === "size") {
+            if (this.panel.active) rt.setViewportSize(m.width, m.height);
+        } else if (m.target === "panel") {
+            this.panelMirror?.handleEvent(m.event);
+        } else if (m.target === "overlay") {
+            this.overlayMirror?.handleEvent(m.event);
+        }
+    }
+}
+
+// --- pyri: file system (procedures and globals in normal editors)
+
+const procedureUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/procedures/${name}.py` });
+const globalUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/globals/${name}.json` });
+
+function parsePyriUri(uri) {
+    const m = uri.path.match(/^\/(procedures|globals)(?:\/(.+?)\.(py|json))?$/);
+    if (!m) return null;
+    return { kind: m[1], name: m[2] };
+}
+
+class PyriFileSystem {
+    constructor(ext) {
+        this.ext = ext;
+        this.emitter = new vscode.EventEmitter();
+        this.onDidChangeFile = this.emitter.event;
+        this.mtimes = new Map();
+    }
+
+    watch() { return new vscode.Disposable(() => {}); }
+
+    async _read(uri) {
+        const p = parsePyriUri(uri);
+        if (!p?.name) throw vscode.FileSystemError.FileNotFound(uri);
+        try {
+            if (p.kind === "procedures") return await this.ext.call("get_procedure", p.name);
+            const g = await this.ext.call("get_global", p.name);
+            return JSON.stringify(g.value, null, 2) + "\n";
+        } catch (e) {
+            throw vscode.FileSystemError.FileNotFound(uri);
+        }
+    }
+
+    async stat(uri) {
+        const p = parsePyriUri(uri);
+        if (!p) throw vscode.FileSystemError.FileNotFound(uri);
+        if (!p.name) return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 };
+        const text = await this._read(uri);
+        const key = uri.toString();
+        if (!this.mtimes.has(key)) this.mtimes.set(key, Date.now());
+        return { type: vscode.FileType.File, ctime: 0, mtime: this.mtimes.get(key), size: Buffer.byteLength(text) };
+    }
+
+    async readDirectory(uri) {
+        const p = parsePyriUri(uri);
+        if (uri.path === "/" || uri.path === "") {
+            return [["procedures", vscode.FileType.Directory], ["globals", vscode.FileType.Directory]];
+        }
+        if (!p || p.name) throw vscode.FileSystemError.FileNotADirectory(uri);
+        if (p.kind === "procedures") {
+            return (await this.ext.call("list_procedures")).filter(x => x.kind === "pyri")
+                .map(x => [`${x.name}.py`, vscode.FileType.File]);
+        }
+        return (await this.ext.call("list_globals")).map(x => [`${x.name}.json`, vscode.FileType.File]);
+    }
+
+    async readFile(uri) { return Buffer.from(await this._read(uri), "utf8"); }
+
+    async writeFile(uri, content, options) {
+        const p = parsePyriUri(uri);
+        if (!p?.name) throw vscode.FileSystemError.NoPermissions(uri);
+        const text = Buffer.from(content).toString("utf8");
+        if (p.kind === "procedures") {
+            const exists = (await this.ext.call("list_procedures")).some(x => x.name === p.name);
+            if (!exists) {
+                if (!options.create) throw vscode.FileSystemError.FileNotFound(uri);
+                await this.ext.call("new_procedure", p.name, "pyri");
+            }
+            await this.ext.call("set_procedure", p.name, text);
+        } else {
+            try {
+                JSON.parse(text);
+            } catch (e) {
+                throw vscode.FileSystemError.NoPermissions(`Not valid JSON: ${e.message}`);
+            }
+            await this.ext.call("set_global", p.name, text);
+        }
+        this.mtimes.set(uri.toString(), Date.now());
+        this.emitter.fire([{ type: vscode.FileChangeType.Changed, uri }]);
+        this.ext.proceduresTree?.refresh();
+        this.ext.globalsTree?.refresh();
+    }
+
+    async delete(uri) {
+        const p = parsePyriUri(uri);
+        if (p?.kind !== "procedures" || !p.name) throw vscode.FileSystemError.NoPermissions(uri);
+        await this.ext.call("delete_procedure", p.name);
+        this.emitter.fire([{ type: vscode.FileChangeType.Deleted, uri }]);
+    }
+
+    createDirectory(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
+    rename(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
+}
+
+// --- Trees
+
+class Tree {
+    constructor(ext, load, toItem, pollMs) {
+        this.ext = ext;
+        this.load = load;
+        this.toItem = toItem;
+        this.emitter = new vscode.EventEmitter();
+        this.onDidChangeTreeData = this.emitter.event;
+        this.last = null;
+        if (pollMs) {
+            const timer = setInterval(() => this.refresh(true), pollMs);
+            ext.context.subscriptions.push({ dispose: () => clearInterval(timer) });
+        }
+    }
+
+    /** quiet: only fire when the data changed (polling) */
+    async refresh(quiet = false) {
+        if (!this.ext.loaded) return;
+        try {
+            const data = await this.load();
+            const json = JSON.stringify(data);
+            if (quiet && json === this.last) return;
+            this.last = json;
+            this.data = data;
+            this.emitter.fire();
+        } catch (e) {
+            this.ext.log.warn(`Refreshing a tree failed: ${e.message}`);
+        }
+    }
+
+    async getChildren(element) {
+        if (element) return [];
+        if (!this.data) {
+            await this.ext.ready;
+            this.data = await this.load();
+            this.last = JSON.stringify(this.data);
+        }
+        return this.data;
+    }
+
+    getTreeItem(element) { return this.toItem(element); }
+}
+
+const STATUS_ICONS = {
+    ready: ["pass-filled", "testing.iconPassed"], connected: ["circle-filled", "charts.yellow"],
+    error: ["error", "testing.iconFailed"], disconnected: ["circle-outline", "disabledForeground"],
+};
+
+function registerTrees(ext, context) {
+    ext.proceduresTree = new Tree(ext, () => ext.call("list_procedures"), (p) => {
+        const item = new vscode.TreeItem(p.name);
+        item.description = p.kind === "blockly" ? "Blockly" : "PyRI";
+        item.tooltip = p.doc || p.name;
+        item.contextValue = `pyriProcedure.${p.kind}`;
+        item.iconPath = new vscode.ThemeIcon(p.kind === "blockly" ? "extensions" : "symbol-method");
+        item.command = { command: "pyri.openProcedure", title: "Open", arguments: [p] };
+        item.resourceUri = p.kind === "pyri" ? procedureUri(p.name) : undefined;
+        return item;
+    }, 5000);
+    ext.globalsTree = new Tree(ext, () => ext.call("list_globals"), (g) => {
+        const item = new vscode.TreeItem(g.name);
+        const value = JSON.stringify(g.value);
+        item.description = `${value.length > 40 ? value.slice(0, 40) + "…" : value}  (${g.datatype})`;
+        item.tooltip = new vscode.MarkdownString(`**${g.name}** (${g.datatype})\n\n${g.doc ?? ""}`).appendCodeblock(JSON.stringify(g.value, null, 2), "json");
+        item.contextValue = "pyriGlobal";
+        item.iconPath = new vscode.ThemeIcon("symbol-variable");
+        item.command = { command: "pyri.editGlobal", title: "Edit Value", arguments: [g] };
+        return item;
+    }, 5000);
+    ext.devicesTree = new Tree(ext, async () => (await ext.call("devices")).devices, (d) => {
+        const item = new vscode.TreeItem(d.name);
+        item.description = `${d.device} · ${d.status}`;
+        item.tooltip = `${d.name} (${d.device})\nStatus: ${d.status}\nState: ${d.flags || "-"}`;
+        const [icon, color] = STATUS_ICONS[d.status] ?? STATUS_ICONS.disconnected;
+        item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(color));
+        item.contextValue = "pyriDevice";
+        return item;
+    }, 1000);
+    ext.panelsTree = new Tree(ext, async () => [...ext.rt.panels.values()], (p) => {
+        const item = new vscode.TreeItem(p.panel_title);
+        item.description = NATIVE_PANELS.has(p.panel_id) ? "also native" : p.component_type;
+        item.iconPath = new vscode.ThemeIcon("window");
+        item.command = { command: "pyri.showPanel", title: "Show Panel", arguments: [p.panel_id] };
+        return item;
+    }, 2000);
+    for (const [id, tree] of [["pyri.procedures", ext.proceduresTree], ["pyri.globals", ext.globalsTree],
+                              ["pyri.devices", ext.devicesTree], ["pyri.panels", ext.panelsTree]]) {
+        context.subscriptions.push(vscode.window.createTreeView(id, { treeDataProvider: tree }));
+    }
+}
+
+// --- Commands
+
+function procedureName(arg) {
+    if (typeof arg === "string") return arg;
+    if (arg?.name) return arg.name;
+    const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
+    return uri?.scheme === "pyri" ? parsePyriUri(uri)?.name : undefined;
+}
+
+function registerCommands(ext, context) {
+    const cmd = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, async (...args) => {
+        try {
+            return await fn(...args);
+        } catch (e) {
+            ext.log.error(e.stack ?? String(e));
+            vscode.window.showErrorMessage(`PyRI: ${e.message}`);
+        }
+    }));
+    cmd("pyri.showRuntimeLog", () => ext.log.show());
+    cmd("pyri.refresh", () => Promise.all([ext.proceduresTree, ext.globalsTree, ext.devicesTree, ext.panelsTree]
+        .map(t => t.refresh())));
+    const newProcedure = (kind) => async () => {
+        const name = await vscode.window.showInputBox({ prompt: `New ${kind === "pyri" ? "PyRI" : "Blockly"} procedure name`,
+            validateInput: (v) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(v) ? null : "Use a Python identifier" });
+        if (!name) return;
+        await ext.call("new_procedure", name, kind);
+        await ext.proceduresTree.refresh();
+        await ext.call("open_procedure_panel", name);
+    };
+    cmd("pyri.newPyriProcedure", newProcedure("pyri"));
+    cmd("pyri.newBlocklyProcedure", newProcedure("blockly"));
+    cmd("pyri.openProcedure", (arg) => ext.call("open_procedure_panel", procedureName(arg)));
+    cmd("pyri.runProcedure", async (arg) => {
+        const name = procedureName(arg);
+        if (!name) throw new Error("No procedure selected");
+        // Save first, so the sandbox runs what the editor shows
+        const doc = vscode.workspace.textDocuments.find(d => d.uri.toString() === procedureUri(name).toString());
+        if (doc?.isDirty) await doc.save();
+        return ext.runProcedure(name);
+    });
+    cmd("pyri.copyProcedure", async (arg) => {
+        const name = procedureName(arg);
+        const copy = await vscode.window.showInputBox({ prompt: `Copy procedure ${name} to`, value: `${name}_copy` });
+        if (!copy) return;
+        await ext.call("copy_procedure", name, copy);
+        await ext.proceduresTree.refresh();
+    });
+    cmd("pyri.deleteProcedure", async (arg, confirmed) => {
+        const name = procedureName(arg);
+        if (confirmed !== true) {
+            const ok = await vscode.window.showWarningMessage(`Delete procedure ${name}?`, { modal: true }, "Delete");
+            if (ok !== "Delete") return;
+        }
+        await ext.call("delete_procedure", name);
+        await ext.proceduresTree.refresh();
+    });
+    cmd("pyri.stopAll", async () => { await ext.ready; ext.bridge.stop_all(); });
+    cmd("pyri.editGlobal", async (arg) => {
+        const doc = await vscode.workspace.openTextDocument(globalUri(arg?.name ?? arg));
+        await vscode.window.showTextDocument(doc, { preview: false });
+    });
+    cmd("pyri.showPanel", async (panelId) => {
+        await ext.ready;
+        if (typeof panelId !== "string") {
+            const pick = await vscode.window.showQuickPick([...ext.rt.panels.values()].map(p => ({
+                label: p.panel_title, description: p.component_type, panelId: p.panel_id })), { placeHolder: "PyRI panel" });
+            if (!pick) return;
+            panelId = pick.panelId;
+        }
+        await ext.showPanel(panelId);
+    });
+}
+
+let extension;
+
+async function activate(context) {
+    const ext = extension = new PyriExtension(context);
+    context.subscriptions.push(vscode.workspace.registerFileSystemProvider("pyri", new PyriFileSystem(ext),
+        { isCaseSensitive: true }));
+    registerTrees(ext, context);
+    registerCommands(ext, context);
+    ext.ready.then(() => Promise.all([ext.proceduresTree, ext.globalsTree, ext.devicesTree, ext.panelsTree]
+        .map(t => t.refresh())), () => {});
+    // The API is for the tests (test/vscode)
+    return { ext, ready: () => ext.ready, procedureUri, globalUri };
+}
+
+function deactivate() {
+    for (const view of extension?.panels.values() ?? []) view.panel.dispose();
+}
+
+module.exports = { activate, deactivate };

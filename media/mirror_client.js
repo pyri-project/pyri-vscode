@@ -5,8 +5,10 @@
                     "input", "change", "keydown", "keyup", "submit", "focusin", "focusout"];
 
     class PyriMirrorClient {
-        constructor(container, send) {
+        /** baseUrl: relative src/href attributes (images in the panels) resolve against the PyRI WebUI server */
+        constructor(container, send, baseUrl = null) {
             this.container = container;
+            this.baseUrl = baseUrl;
             this.send = send;
             this.nodes = new Map();
             this.rootId = null;
@@ -19,14 +21,20 @@
             else if (s.t === 8) node = document.createComment(s.v);
             else {
                 node = s.ns ? document.createElementNS(s.ns, s.tag) : document.createElement(s.tag);
-                for (const [k, v] of s.attrs) {
-                    try { node.setAttribute(k, v); } catch (e) { /* names like @click from HTML strings */ }
-                }
+                for (const [k, v] of s.attrs) this._setAttr(node, k, v);
                 for (const c of s.children) node.appendChild(this._build(c));
             }
             node.__pyriId = s.id;
             this.nodes.set(s.id, node);
             return node;
+        }
+
+        _setAttr(node, name, value) {
+            if (this.baseUrl && (name === "src" || (name === "href" && node.localName !== "a")) && value &&
+                !/^(data:|blob:|#|javascript:)/i.test(value)) {
+                try { value = new URL(value, this.baseUrl).href; } catch (e) { }
+            }
+            try { node.setAttribute(name, value); } catch (e) { /* names like @click from HTML strings */ }
         }
 
         _forget(node) {
@@ -57,9 +65,7 @@
                 }
                 children.forEach((c, i) => { if (node.childNodes[i] !== c) node.insertBefore(c, node.childNodes[i] ?? null); });
             } else if (op.op === "attr") {
-                try {
-                    if (op.value === null) node.removeAttribute(op.name); else node.setAttribute(op.name, op.value);
-                } catch (e) { /* invalid attribute name */ }
+                if (op.value === null) node.removeAttribute(op.name); else this._setAttr(node, op.name, op.value);
             } else if (op.op === "text") {
                 node.data = op.value;
             } else if (op.op === "prop") {

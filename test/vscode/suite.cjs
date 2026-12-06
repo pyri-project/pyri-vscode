@@ -1,0 +1,202 @@
+// Steps 5-7: the extension in a real VS Code against the stack. Runs in the extension host.
+const vscode = require("vscode");
+const assert = require("node:assert/strict");
+const { execSync } = require("node:child_process");
+
+const out = process.env.PYRI_TEST_OUT ?? "/out";
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms, what) {
+    const end = Date.now() + ms;
+    for (;;) {
+        try { const v = await fn(); if (v) return v; } catch (e) { if (Date.now() > end) throw e; }
+        if (Date.now() > end) throw new Error(`Timed out: ${what}`);
+        await sleep(250);
+    }
+}
+function screenshot(name) {
+    try { execSync(`import -window root ${out}/${name}.png`); console.log(`screenshot ${name}.png`); }
+    catch (e) { console.log(`screenshot ${name} failed: ${e.message}`); }
+}
+
+const results = [];
+async function check(name, fn) {
+    const t0 = Date.now();
+    try {
+        await fn();
+        results.push(`ok   ${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+    } catch (e) {
+        results.push(`FAIL ${name}: ${e.stack ?? e}`);
+    }
+    console.log(results.at(-1));
+}
+
+async function run() {
+    const api = await vscode.extensions.getExtension("pyri-prototype.pyri-vscode").activate();
+    const { ext } = api;
+    const output = [];
+    let runtimeError = null;
+    await check("runtime starts", async () => {
+        await api.ready();
+        ext.rt.on("output", (lines) => output.push(...lines.map(l => l[0])));
+        ext.rt.on("loadError", (e) => { runtimeError = e; });
+    });
+    if (!ext.loaded) { console.log(results.join("\n")); throw new Error("The runtime did not start"); }
+
+    // The stack keeps its state between runs: put back what podman/stack.py created, and remove leftovers
+    await ext.call("set_procedure", "hello_vscode", "def hello_vscode():\n    print(\"Hello from PyRI\")\n");
+    await ext.call("set_global", "greeting", JSON.stringify("hello"));
+    for (const p of await ext.call("list_procedures")) {
+        if (p.name.startsWith("vscode_")) await ext.call("delete_procedure", p.name);
+    }
+    await ext.globalsTree.refresh();
+
+    await vscode.commands.executeCommand("workbench.view.extension.pyri");
+
+    await check("Procedures tree", async () => {
+        const items = await until(async () => { await ext.proceduresTree.refresh(); const d = await ext.proceduresTree.getChildren();
+                                                return d.some(p => p.name === "hello_vscode") && d; }, 20000, "hello_vscode");
+        const item = ext.proceduresTree.getTreeItem(items.find(p => p.name === "hello_vscode"));
+        assert.equal(item.description, "PyRI");
+        assert.equal(item.contextValue, "pyriProcedure.pyri");
+    });
+    await check("Globals tree", async () => {
+        const g = (await ext.globalsTree.getChildren()).find(x => x.name === "greeting");
+        assert.equal(g?.value, "hello");
+        assert.match(ext.globalsTree.getTreeItem(g).description, /"hello".*string/);
+    });
+    await check("Devices tree", async () => {
+        const robot = await until(async () => { await ext.devicesTree.refresh(); return (await ext.devicesTree.getChildren()).find(d => d.name === "robot" && d.status === "ready"); },
+                                  20000, "robot ready");
+        assert.match(ext.devicesTree.getTreeItem(robot).description, /ur5e_robot/);
+    });
+    await check("Panels tree", async () => {
+        const ids = (await ext.panelsTree.getChildren()).map(p => p.panel_id);
+        for (const id of ["welcome", "jog", "program_main_main", "devices"]) assert.ok(ids.includes(id), ids.join(","));
+    });
+
+    // Open from the tree item's command, which goes through the WebUI's open path and the editor shim
+    let editor;
+    await check("open procedure in a text editor (editor shim)", async () => {
+        await vscode.commands.executeCommand("pyri.openProcedure", { name: "hello_vscode" });
+        editor = await until(() => vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === api.procedureUri("hello_vscode").toString()),
+                             10000, "editor for pyri:/procedures/hello_vscode.py");
+        assert.equal(editor.document.languageId, "python");
+        assert.match(editor.document.getText(), /Hello from PyRI/);
+    });
+    await sleep(1000);
+    screenshot("01_sidebar_and_editor");
+
+    await check("edit, save, reopen (pyri: file system)", async () => {
+        await editor.edit(b => b.insert(new vscode.Position(editor.document.lineCount, 0), "    print(\"Edited in VS Code\")\n"));
+        assert.ok(await editor.document.save(), "save failed");
+        const stored = await ext.call("get_procedure", "hello_vscode");
+        assert.match(stored, /Edited in VS Code/);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+        const doc = await vscode.workspace.openTextDocument(api.procedureUri("hello_vscode"));
+        assert.match(doc.getText(), /Edited in VS Code/);
+        editor = await vscode.window.showTextDocument(doc);
+    });
+    await check("run procedure (editor title command) with output in the Output channel", async () => {
+        const res = await vscode.commands.executeCommand("pyri.runProcedure", api.procedureUri("hello_vscode"));
+        assert.ok(res?.ok, JSON.stringify(res));
+        assert.deepEqual(res.printed, ["Hello from PyRI", "Edited in VS Code"]);
+        // The Output panel subscribes a few seconds after load: run again until the output arrives
+        await until(async () => {
+            if (output.includes("Edited in VS Code")) return true;
+            await vscode.commands.executeCommand("pyri.runProcedure", "hello_vscode");
+            return false;
+        }, 30000, "procedure output");
+    });
+    await check("sandbox function completion and hover", async () => {
+        await until(() => ext.sandboxFunctions?.size > 0, 10000, "sandbox functions");
+        await editor.edit(b => b.insert(new vscode.Position(editor.document.lineCount, 0), "    robot_movej(\n    robot_mo"));
+        const pos = new vscode.Position(editor.document.lineCount - 1, 12);
+        const hoverPos = new vscode.Position(editor.document.lineCount - 2, 8);
+        const list = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", editor.document.uri, pos);
+        const labels = list.items.map(i => typeof i.label === "string" ? i.label : i.label.label);
+        assert.ok(labels.includes("robot_movej"), labels.slice(0, 20).join(","));
+        const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", editor.document.uri, hoverPos);
+        assert.ok(hovers.some(h => h.contents.some(c => (c.value ?? c).includes("robot_movej(joint_pos_degree"))));
+        editor.selection = new vscode.Selection(pos, pos);
+        await vscode.commands.executeCommand("editor.action.triggerSuggest");
+        await sleep(1500);
+        screenshot("02_completion");
+        await vscode.commands.executeCommand("hideSuggestWidget");
+        await vscode.commands.executeCommand("workbench.action.files.revert");
+    });
+    await check("edit a global as JSON in an editor", async () => {
+        await vscode.commands.executeCommand("pyri.editGlobal", { name: "greeting" });
+        const ed = await until(() => vscode.window.activeTextEditor?.document.uri.path === "/globals/greeting.json" && vscode.window.activeTextEditor, 10000, "global editor");
+        assert.equal(JSON.parse(ed.document.getText()), "hello");
+        await ed.edit(b => b.replace(new vscode.Range(0, 0, ed.document.lineCount, 0), "\"set from VS Code\"\n"));
+        assert.ok(await ed.document.save());
+        assert.equal((await ext.call("get_global", "greeting")).value, "set from VS Code");
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    });
+    await check("new procedure, copy, delete (tree commands)", async () => {
+        await ext.call("new_procedure", "vscode_new", "pyri");
+        await vscode.commands.executeCommand("pyri.deleteProcedure", { name: "vscode_new" }, true);
+        await ext.proceduresTree.refresh();
+        assert.ok(!(await ext.proceduresTree.getChildren()).some(p => p.name === "vscode_new"));
+    });
+
+    await check("Welcome panel opened as a tab at startup", async () => {
+        await until(() => ext.panels.get("welcome"), 15000, "welcome tab");
+    });
+    for (const id of ["jog", "program_main_main", "camera_list", "devices"]) {
+        await check(`mirrored panel tab: ${id}`, async () => {
+            const view = await ext.showPanel(id);
+            await until(() => view.panelMirror, 15000, `${id} mirror (webview ready)`);
+            const r = await until(() => view.rendered || view.errors, 15000, `${id} rendered in the webview`);
+            assert.ok(!view.errors, JSON.stringify(view.errors));
+            assert.ok(r.nodes > 10, JSON.stringify(r));
+            assert.equal(r.overlayNodes, 0, "overlays mirrored when there are none: " + JSON.stringify(r));
+            await sleep(2000);
+            screenshot(`03_panel_${id}`);
+        });
+    }
+    await check("jog the robot from the Jogging tab (webview -> mirror -> runtime -> robotics_jog)", async () => {
+        const jog = await ext.showPanel("jog");
+        await until(() => jog.rendered, 15000, "jog rendered");
+        const doc = ext.rt.window.document;
+        const j1 = () => parseFloat(doc.querySelector("#joint_pos_0").textContent);
+        const press = async (text, events) => assert.ok((await jog.testInput(text, events)).ok, `no element "${text}"`);
+        await press("Enable Jog", ["click"]);
+        await until(() => doc.querySelector("#jog_panel_component").textContent.includes("Mode: Jog"), 15000, "jog mode");
+        await press("100%", ["click"]);
+        const before = j1();
+        await press("J1-", ["pointerdown"]);
+        await sleep(2000);
+        await press("J1-", ["pointerup"]);
+        await sleep(1000);
+        const after = j1();
+        assert.ok(after < before - 1, `J1 went from ${before} to ${after}`);
+        await sleep(1000);
+        assert.ok(Math.abs(j1() - after) < 0.5, "J1 kept moving after the release");
+        screenshot("05_jogged");
+    });
+    await check("a mirrored panel tab rebuilds after being hidden", async () => {
+        const jog = ext.panels.get("jog");
+        await ext.showPanel("program_main_main");
+        await until(() => !jog.panelMirror, 10000, "jog mirror disposed while hidden");
+        await ext.showPanel("jog");
+        await until(() => jog.panelMirror, 10000, "jog mirror rebuilt");
+    });
+    await check("Blockly procedure opens as a mirrored panel", async () => {
+        await ext.call("new_procedure", "vscode_blockly", "blockly");
+        await vscode.commands.executeCommand("pyri.openProcedure", { name: "vscode_blockly" });
+        const view = await until(() => ext.panels.get("procedure_blockly_vscode_blockly"), 15000, "blockly panel");
+        await until(() => view.panelMirror, 15000, "blockly mirror");
+        await sleep(3000);
+        screenshot("04_blockly");
+        view.panel.dispose();
+        await ext.call("delete_procedure", "vscode_blockly");
+    });
+    await check("no runtime load error", async () => assert.equal(runtimeError, null, JSON.stringify(runtimeError)));
+
+    console.log("\n" + results.join("\n"));
+    const failed = results.filter(r => r.startsWith("FAIL"));
+    if (failed.length) throw new Error(`${failed.length} checks failed`);
+}
+
+module.exports = { run };

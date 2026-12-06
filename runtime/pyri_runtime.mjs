@@ -126,6 +126,14 @@ export class PyriRuntime extends EventEmitter {
         this.window.dispatchEvent(new this.window.Event("resize"));
     }
 
+    /** Body-level nodes that are the app itself, not overlays (dialogs, modals, toasts). Vue replaces the mount
+     * element #pyri-webui-browser-app with the core app's root, so look for the layout inside. */
+    isAppNode(node) {
+        if (node.nodeType !== 1) return false;
+        return node.id === "loading_screen" || node.id === "pyri-webui-browser-app" ||
+            node.classList.contains("pyri-vscode-layout") || !!node.querySelector(".pyri-vscode-layout");
+    }
+
     panelRoot(panelId) {
         for (const el of this.window.document.querySelectorAll("[data-pyri-panel-id]")) {
             if (el.dataset.pyriPanelId === panelId) return el;

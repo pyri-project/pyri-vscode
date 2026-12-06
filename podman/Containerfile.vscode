@@ -1,0 +1,12 @@
+# VS Code (stable, downloaded at build time) + Xvfb, for running the extension and its tests with no network
+FROM docker.io/library/node:22-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb xauth x11-utils imagemagick ca-certificates dbus dbus-x11 fonts-dejavu-core \
+        libnss3 libatk1.0-0 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libasound2 libxss1 libxkbfile1 libsecret-1-0 \
+        libdrm2 libxcomposite1 libxdamage1 libxrandr2 libxshmfence1 libcups2 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/vscode-tools
+RUN npm init -y >/dev/null && npm install --no-audit --no-fund @vscode/test-electron@2 \
+    && node -e "require('@vscode/test-electron').downloadAndUnzipVSCode({version: 'stable', cachePath: '/opt/vscode-test'}).then(p => require('fs').writeFileSync('/opt/vscode-test/executable', p))" \
+    && cat /opt/vscode-test/executable
+ENV NODE_PATH=/opt/vscode-tools/node_modules

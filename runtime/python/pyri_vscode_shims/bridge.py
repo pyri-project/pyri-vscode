@@ -100,6 +100,32 @@ def stop_all():
     core = _core()
     do_stop_all(core, core.device_manager)
 
+async def open_procedure_panel(name):
+    """Open a procedure the way the Procedures panel does: PyRI procedures go to a VS Code editor (editor shim),
+    Blockly procedures to the Blockly editor panel"""
+    db = _client("variable_storage")
+    tags = list(await db.async_getf_variable_tags("procedure", name, None))
+    core = _core()
+    if "blockly" in tags:
+        from pyri.webui_browser.components.procedure_blockly_component import open_blockly_editor_panel
+        await open_blockly_editor_panel(core, name)
+    else:
+        from pyri.webui_browser.components.procedure_pyri_component import open_pyri_editor_panel
+        await open_pyri_editor_panel(core, name)
+
+
+async def show_panel(panel_id):
+    await _core().layout.select_panel(panel_id)
+
+
+def close_panel(panel_id):
+    _core().layout.close_panel(panel_id)
+
+
+def panel_closeable(panel_id):
+    c = _core().layout.panel_configs.get(panel_id)
+    return bool(c is not None and c.closeable)
+
 # --- Globals
 
 

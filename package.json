@@ -1,5 +1,5 @@
 {
-  "name": "pyri-vscode-prototype",
+  "name": "pyri-vscode",
   "private": true,
   "type": "module",
   "description": "Prototype: PyRI in VS Code with one shared Pyodide runtime and server-side DOM rendering",
@@ -7,5 +7,206 @@
     "jsdom": "^26.1.0",
     "pyodide": "314.0.8",
     "ws": "^8.18.0"
+  },
+  "displayName": "PyRI",
+  "publisher": "pyri-prototype",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "PyRI",
+      "properties": {
+        "pyri.serverUrl": {
+          "type": "string",
+          "default": "http://localhost:8000/",
+          "description": "URL of the PyRI WebUI server (pyri-webui-server, started by pyri-core)"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pyri",
+          "title": "PyRI",
+          "icon": "media/pyri.svg"
+        }
+      ]
+    },
+    "views": {
+      "pyri": [
+        {
+          "id": "pyri.procedures",
+          "name": "Procedures"
+        },
+        {
+          "id": "pyri.globals",
+          "name": "Globals"
+        },
+        {
+          "id": "pyri.devices",
+          "name": "Devices"
+        },
+        {
+          "id": "pyri.panels",
+          "name": "Panels"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "pyri.refresh",
+        "title": "Refresh",
+        "category": "PyRI",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "pyri.newPyriProcedure",
+        "title": "New PyRI Procedure",
+        "category": "PyRI",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "pyri.newBlocklyProcedure",
+        "title": "New Blockly Procedure",
+        "category": "PyRI",
+        "icon": "$(extensions)"
+      },
+      {
+        "command": "pyri.openProcedure",
+        "title": "Open",
+        "category": "PyRI"
+      },
+      {
+        "command": "pyri.runProcedure",
+        "title": "Run Procedure",
+        "category": "PyRI",
+        "icon": "$(play)"
+      },
+      {
+        "command": "pyri.copyProcedure",
+        "title": "Copy...",
+        "category": "PyRI"
+      },
+      {
+        "command": "pyri.deleteProcedure",
+        "title": "Delete",
+        "category": "PyRI"
+      },
+      {
+        "command": "pyri.stopAll",
+        "title": "Stop All",
+        "category": "PyRI",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "pyri.editGlobal",
+        "title": "Edit Value",
+        "category": "PyRI",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "pyri.showPanel",
+        "title": "Show Panel...",
+        "category": "PyRI",
+        "icon": "$(window)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pyri.newPyriProcedure",
+          "when": "view == pyri.procedures",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pyri.newBlocklyProcedure",
+          "when": "view == pyri.procedures",
+          "group": "navigation@2"
+        },
+        {
+          "command": "pyri.stopAll",
+          "when": "view == pyri.procedures",
+          "group": "navigation@3"
+        },
+        {
+          "command": "pyri.refresh",
+          "when": "view =~ /^pyri\\./",
+          "group": "navigation@9"
+        },
+        {
+          "command": "pyri.showPanel",
+          "when": "view == pyri.panels",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "pyri.runProcedure",
+          "when": "viewItem =~ /^pyriProcedure/",
+          "group": "inline"
+        },
+        {
+          "command": "pyri.openProcedure",
+          "when": "viewItem =~ /^pyriProcedure/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "pyri.runProcedure",
+          "when": "viewItem =~ /^pyriProcedure/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "pyri.copyProcedure",
+          "when": "viewItem =~ /^pyriProcedure/",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "pyri.deleteProcedure",
+          "when": "viewItem =~ /^pyriProcedure/",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "pyri.editGlobal",
+          "when": "viewItem == pyriGlobal",
+          "group": "inline"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "pyri.runProcedure",
+          "when": "resourceScheme == pyri && resourcePath =~ /^\\/procedures\\//",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pyri.stopAll",
+          "when": "resourceScheme == pyri && resourcePath =~ /^\\/procedures\\//",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "pyri.openProcedure",
+          "when": "false"
+        },
+        {
+          "command": "pyri.copyProcedure",
+          "when": "false"
+        },
+        {
+          "command": "pyri.deleteProcedure",
+          "when": "false"
+        },
+        {
+          "command": "pyri.editGlobal",
+          "when": "false"
+        }
+      ]
+    }
   }
 }

@@ -40,6 +40,10 @@ class PyriVSCodeLayout(PyriVue):
     async def add_panel(self, panel_config: "PyriGoldenLayoutPanelConfig", parent_panel_id: str = "root"):
         if panel_config.component_type in ("stack", "golden-layout-stack"):
             return
+        if panel_config.panel_id in self.panel_configs:
+            # Already open (Golden Layout would add a second copy; one view per panel here)
+            await self.select_panel(panel_config.panel_id)
+            return
         self.panel_configs[panel_config.panel_id] = panel_config
         self.panels.push(to_js2(panel_config._asdict()))
         await self.next_tick()
@@ -53,6 +57,18 @@ class PyriVSCodeLayout(PyriVue):
 
     async def select_panel(self, panel_id: str):
         js.window.pyriVSCodeHost.panelSelected(panel_id)
+
+    def close_panel(self, panel_id: str):
+        """The host closed the view of a closeable panel: destroy its component (as closing a Golden Layout tab
+        does)"""
+        if panel_id not in self.panel_configs:
+            return
+        del self.panel_configs[panel_id]
+        i = self.panels.length - 1
+        while i >= 0:
+            if self.panels[i].panel_id == panel_id:
+                self.panels.splice(i, 1)
+            i -= 1
 
     def get_panel_pyobj(self, panel_id):
         return self.get_ref_pyobj('goldenlayout_vue_panel_component_' + panel_id, 0)

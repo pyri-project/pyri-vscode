@@ -1,0 +1,14 @@
+// Launch VS Code (downloaded in the test image) with the extension, and run test/vscode/suite.cjs in it
+const fs = require("node:fs");
+const path = require("node:path");
+const { runTests } = require("@vscode/test-electron");
+
+const repo = path.resolve(__dirname, "..", "..");
+runTests({
+    vscodeExecutablePath: fs.readFileSync("/opt/vscode-test/executable", "utf8").trim(),
+    extensionDevelopmentPath: repo,
+    extensionTestsPath: path.join(__dirname, "suite.cjs"),
+    launchArgs: ["--disable-extensions", "--no-sandbox", "--disable-gpu", "--disable-workspace-trust",
+                 "--user-data-dir=" + (process.env.PYRI_TEST_OUT ?? "/tmp") + "/vscode-user", "--extensions-dir=/tmp/vscode-ext", "--skip-welcome",
+                 "--skip-release-notes", "--window-size=1600,1000"],
+}).then(() => process.exit(0), (e) => { console.error(`Tests failed: ${e}`); process.exit(1); });
