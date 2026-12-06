@@ -22,8 +22,11 @@ What you get in VS Code:
   numeric types).
 - Procedure output goes to the **PyRI Output channel** and a completion notification. The status bar shows the
   connection and has a Stop All button.
-- The other PyRI panels (Welcome, Jogging, Main program, Cameras, Blockly editors, and Devices/Procedures/Globals/
-  Output for comparison) open as **editor tabs that mirror the unchanged PyRI components**. Jogging works from the
+- **Blockly procedures open in a VS Code Blockly editor** (`pyri:/procedures/<name>.blockly`, a custom text
+  editor). It's a parallel JS version of the WebUI's Blockly editor, with Blockly running in the webview and PyRI's
+  blocks and toolbox from the server. Dirty state, Save, Revert and Undo are VS Code's own; Run saves first.
+- The other PyRI panels (Welcome, Jogging, Main program, Cameras, and Devices/Procedures/Globals/Output for
+  comparison) open as **editor tabs that mirror the unchanged PyRI components**. Jogging works from the
   tab: Enable Jog, then holding J1- moves the sim robot, which stops on release.
 
 ## Run it
@@ -38,10 +41,12 @@ What you get in VS Code:
 ## Layout
 - `extension/extension.cjs`: the extension (plain CommonJS, no build). Trees, the `pyri:` file system, commands,
   status bar, Output channel, sandbox-function language features, and the webview tabs.
+- `extension/blockly_editor.cjs` + `media/blockly_editor.js`: the Blockly editor (custom text editor).
 - `runtime/pyri_runtime.mjs`: the shared runtime (jsdom + Pyodide + the unchanged PyRI WebUI).
 - `runtime/dom_mirror.mjs`, `media/mirror_client.js`: the DOM mirror. `runtime/stylesheets.mjs`: self-contained CSS
   for the webviews.
-- `runtime/python/pyri_vscode_shims/`: the only PyRI-facing code. `loader_shim`, `layout_shim`, `editor_shim`,
+- `runtime/python/pyri_vscode_shims/`: the only PyRI-facing code. `loader_shim`, `layout_shim`, `editor_shim`
+  (procedures open in VS Code editors: `.py` in a text editor, `.blockly` in the Blockly editor),
   `bootstrap` (starts `PyriWebUIBrowser` with the shims), `bridge` (the API for the native UI).
 - `podman/stack.sh start|stop|logs`: the PyRI stack (mini sim headless, pyri-core, pyri-webui-server on :8000, sim
   devices added) in the pod `pyri-vscode-stack`, with no network. It reuses the pyri-integration-tests browser image
@@ -132,10 +137,8 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
 - No `.vsix` yet; the extension runs from the folder (`--extensionDevelopmentPath`).
 
 ### Limits found (not fixed)
-- **Blockly editor**: the tab shows the PyRI toolbar (Save, Run, Stop All), but the workspace is an `<iframe>` to
-  `/pyri_blockly_workspace.html` that the Python component drives through the iframe's window. jsdom doesn't load
-  it, and the webview blocks it (CSP). It needs a "client island": run that page in the webview and relay its
-  messages. The WebUI's Monaco editor is the same kind of iframe, but the editor shim replaces it.
+- ~~Blockly editor~~: fixed by the parallel Blockly editor (below). The mirrored WebUI panel couldn't work: its
+  workspace is an `<iframe>` that the Python component drives through the iframe's window.
 - **Camera viewer**: not tested yet (it needs canvas/pixi.js, likely another client island). The Cameras list only
   fills on "Refresh Table", as in the browser.
 - The first-ever VS Code test run had one renderer crash (code 133) in Xvfb. It didn't come back in the next 7
@@ -143,3 +146,24 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
 - Webview CSS is the WebUI's Bootstrap 4 light theme, so the tabs don't follow VS Code's dark theme.
 - Overlays show in every open tab, not only the one the user is using.
 - All panels share one jsdom viewport size (the active tab's size).
+
+### Blockly editor (passed)
+A parallel JS version of the WebUI's Blockly editor (`pyri_blockly_workspace.js` + `procedure_blockly_component.py`),
+as a VS Code **custom text editor** for `pyri:/procedures/<name>.blockly`:
+- The text document is the procedure's Blockly JSON (`Blockly.serialization.workspaces` format, stored compact like
+  the WebUI's Save), so procedures stay compatible with the WebUI and the sandbox compiler. The `pyri:` file system
+  stores it in variable_storage like any procedure.
+- Blockly runs in the webview: the extension fetches `blockly.min.js`, `blockly_blocks/pyri_blocks.json` and
+  `blockly_blocks/toolbox.json` from pyri-webui-server once and puts them in the page (no cross-origin script
+  loads). Media (sprites, sounds) loads from the server.
+- Sync: non-UI workspace changes are debounced (150 ms) into a whole-document edit. Document changes from outside
+  (undo, revert) reload the workspace. After a load, the workspace's own serialization is the baseline, so opening
+  doesn't make the document dirty.
+- Dark VS Code themes get a dark Blockly theme.
+- The editor shim replaces `procedure_blockly_component.open_blockly_editor_panel`, so all of PyRI's open paths
+  (and the Procedures tree) use it.
+- E2E: open from the tree, 1 block loaded and not dirty; add `print("Hello from Blockly")` in the webview (test
+  hook through the normal change listener), document dirty; Run (from the active custom editor) saves, the sandbox
+  compiles and prints "Hello from Blockly"; close and reopen loads the 3 blocks back.
+- Not done: VS Code's undo reloads the whole workspace (scroll position is lost); Blockly's own Ctrl+Z also works
+  inside the webview, and the two undo stacks are separate.

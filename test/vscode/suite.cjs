@@ -182,14 +182,41 @@ async function run() {
         await ext.showPanel("jog");
         await until(() => jog.panelMirror, 10000, "jog mirror rebuilt");
     });
-    await check("Blockly procedure opens as a mirrored panel", async () => {
+    await check("Blockly procedure: edit in the Blockly editor, save, run", async () => {
         await ext.call("new_procedure", "vscode_blockly", "blockly");
+        await ext.proceduresTree.refresh();
+        const uri = api.procedureUri("vscode_blockly", "blockly");
+        // The tree item's command: through the WebUI's open path and the editor shim, to the custom editor
         await vscode.commands.executeCommand("pyri.openProcedure", { name: "vscode_blockly" });
-        const view = await until(() => ext.panels.get("procedure_blockly_vscode_blockly"), 15000, "blockly panel");
-        await until(() => view.panelMirror, 15000, "blockly mirror");
-        await sleep(3000);
+        const ed = await until(() => ext.blocklyEditor.editors.get(uri.toString()), 15000, "Blockly editor opened");
+        const loaded = await until(() => ed.state.loaded || (ed.state.errors.length && ed.state.errors), 20000, "Blockly loaded");
+        assert.equal(ed.state.errors.length, 0, JSON.stringify(ed.state.errors));
+        assert.equal(loaded.blocks, 1, "the new procedure's procedures_defnoreturn block");
+        const doc = vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
+        assert.ok(doc && !doc.isDirty, "opening must not make the document dirty");
+        assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType, "pyri.blocklyEditor");
+
+        const done = await ed.state.testAddPrint("Hello from Blockly");
+        assert.equal(done.blocks, 3);
+        await until(() => doc.isDirty, 5000, "document dirty after the workspace edit");
+        assert.match(doc.getText(), /text_print/);
+        await sleep(1500);
         screenshot("04_blockly");
-        view.panel.dispose();
+
+        // Run from the editor title (the active custom editor): saves first, then the sandbox compiles the blocks
+        const res = await vscode.commands.executeCommand("pyri.runProcedure");
+        assert.ok(res?.ok, JSON.stringify(res));
+        assert.deepEqual(res.printed, ["Hello from Blockly"]);
+        assert.ok(!doc.isDirty);
+        assert.match(await ext.call("get_procedure", "vscode_blockly"), /Hello from Blockly/);
+
+        // Close and reopen: the blocks come back from variable_storage
+        ed.panel.dispose();
+        await sleep(500);
+        await vscode.commands.executeCommand("vscode.openWith", uri, "pyri.blocklyEditor");
+        const ed2 = await until(() => ext.blocklyEditor.editors.get(uri.toString())?.state.loaded && ext.blocklyEditor.editors.get(uri.toString()), 20000, "reopened");
+        assert.equal(ed2.state.loaded.blocks, 3);
+        ed2.panel.dispose();
         await ext.call("delete_procedure", "vscode_blockly");
     });
     await check("no runtime load error", async () => assert.equal(runtimeError, null, JSON.stringify(runtimeError)));

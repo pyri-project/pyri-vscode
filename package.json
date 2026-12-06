@@ -207,6 +207,18 @@
           "when": "false"
         }
       ]
-    }
+    },
+    "customEditors": [
+      {
+        "viewType": "pyri.blocklyEditor",
+        "displayName": "PyRI Blockly Editor",
+        "selector": [
+          {
+            "filenamePattern": "*.blockly"
+          }
+        ],
+        "priority": "default"
+      }
+    ]
   }
 }

@@ -9,6 +9,7 @@ const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 
 const repo = path.dirname(__dirname);
+const { BlocklyEditorProvider, VIEW_TYPE: BLOCKLY_VIEW_TYPE } = require("./blockly_editor.cjs");
 const runtimeUrl = (f) => pathToFileURL(path.join(repo, "runtime", f)).href;
 
 // PyRI panels that have a native VS Code replacement: not opened as tabs unless asked for (Show Panel)
@@ -56,7 +57,7 @@ class PyriExtension {
                 vscode.window.showErrorMessage(`PyRI: ${e.title}`, "Show Log").then(a => a && this.log.show());
             });
             rt.on("output", (lines) => { for (const [line] of lines) this.output.appendLine(line); });
-            rt.on("openProcedure", (name) => this.openProcedureEditor(name));
+            rt.on("openProcedure", (name, kind) => this.openProcedureEditor(name, kind));
             rt.on("panelAdded", (info) => {
                 this.panelsTree?.refresh();
                 // Golden Layout shows a panel added after loading (an editor the user opened): open its tab
@@ -105,7 +106,13 @@ class PyriExtension {
 
     // --- Procedures in editors
 
-    async openProcedureEditor(name) {
+    /** kind "pyri": a text editor; kind "blockly": the PyRI Blockly editor (extension/blockly_editor.cjs) */
+    async openProcedureEditor(name, kind = "pyri") {
+        if (kind === "blockly") {
+            await vscode.commands.executeCommand("vscode.openWith", procedureUri(name, "blockly"), BLOCKLY_VIEW_TYPE,
+                                                 { preview: false });
+            return;
+        }
         const doc = await vscode.workspace.openTextDocument(procedureUri(name));
         await vscode.window.showTextDocument(doc, { preview: false });
     }
@@ -306,13 +313,15 @@ vscode.postMessage({ type: "ready" });
 
 // --- pyri: file system (procedures and globals in normal editors)
 
-const procedureUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/procedures/${name}.py` });
+// PyRI procedures are .py, Blockly procedures .blockly (their Blockly JSON)
+const procedureUri = (name, kind = "pyri") =>
+    vscode.Uri.from({ scheme: "pyri", path: `/procedures/${name}.${kind === "blockly" ? "blockly" : "py"}` });
 const globalUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/globals/${name}.json` });
 
 function parsePyriUri(uri) {
-    const m = uri.path.match(/^\/(procedures|globals)(?:\/(.+?)\.(py|json))?$/);
+    const m = uri.path.match(/^\/(procedures|globals)(?:\/(.+?)\.(py|json|blockly))?$/);
     if (!m) return null;
-    return { kind: m[1], name: m[2] };
+    return { kind: m[1], name: m[2], procedureKind: m[3] === "blockly" ? "blockly" : "pyri" };
 }
 
 class PyriFileSystem {
@@ -354,8 +363,8 @@ class PyriFileSystem {
         }
         if (!p || p.name) throw vscode.FileSystemError.FileNotADirectory(uri);
         if (p.kind === "procedures") {
-            return (await this.ext.call("list_procedures")).filter(x => x.kind === "pyri")
-                .map(x => [`${x.name}.py`, vscode.FileType.File]);
+            return (await this.ext.call("list_procedures")).filter(x => x.kind === "pyri" || x.kind === "blockly")
+                .map(x => [`${x.name}.${x.kind === "blockly" ? "blockly" : "py"}`, vscode.FileType.File]);
         }
         return (await this.ext.call("list_globals")).map(x => [`${x.name}.json`, vscode.FileType.File]);
     }
@@ -370,7 +379,7 @@ class PyriFileSystem {
             const exists = (await this.ext.call("list_procedures")).some(x => x.name === p.name);
             if (!exists) {
                 if (!options.create) throw vscode.FileSystemError.FileNotFound(uri);
-                await this.ext.call("new_procedure", p.name, "pyri");
+                await this.ext.call("new_procedure", p.name, p.procedureKind);
             }
             await this.ext.call("set_procedure", p.name, text);
         } else {
@@ -455,7 +464,7 @@ function registerTrees(ext, context) {
         item.contextValue = `pyriProcedure.${p.kind}`;
         item.iconPath = new vscode.ThemeIcon(p.kind === "blockly" ? "extensions" : "symbol-method");
         item.command = { command: "pyri.openProcedure", title: "Open", arguments: [p] };
-        item.resourceUri = p.kind === "pyri" ? procedureUri(p.name) : undefined;
+        item.resourceUri = p.kind === "pyri" || p.kind === "blockly" ? procedureUri(p.name, p.kind) : undefined;
         return item;
     }, 5000);
     ext.globalsTree = new Tree(ext, () => ext.call("list_globals"), (g) => {
@@ -495,7 +504,9 @@ function registerTrees(ext, context) {
 function procedureName(arg) {
     if (typeof arg === "string") return arg;
     if (arg?.name) return arg.name;
-    const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
+    // The active text editor, or the active custom editor (Blockly) tab
+    const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri ??
+        vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri;
     return uri?.scheme === "pyri" ? parsePyriUri(uri)?.name : undefined;
 }
 
@@ -526,8 +537,10 @@ function registerCommands(ext, context) {
         const name = procedureName(arg);
         if (!name) throw new Error("No procedure selected");
         // Save first, so the sandbox runs what the editor shows
-        const doc = vscode.workspace.textDocuments.find(d => d.uri.toString() === procedureUri(name).toString());
-        if (doc?.isDirty) await doc.save();
+        for (const doc of vscode.workspace.textDocuments) {
+            if (doc.uri.scheme === "pyri" && parsePyriUri(doc.uri)?.kind === "procedures" &&
+                parsePyriUri(doc.uri).name === name && doc.isDirty) await doc.save();
+        }
         return ext.runProcedure(name);
     });
     cmd("pyri.copyProcedure", async (arg) => {
@@ -569,6 +582,9 @@ async function activate(context) {
     const ext = extension = new PyriExtension(context);
     context.subscriptions.push(vscode.workspace.registerFileSystemProvider("pyri", new PyriFileSystem(ext),
         { isCaseSensitive: true }));
+    ext.blocklyEditor = new BlocklyEditorProvider(ext, repo);
+    context.subscriptions.push(vscode.window.registerCustomEditorProvider(BLOCKLY_VIEW_TYPE, ext.blocklyEditor,
+        { supportsMultipleEditorsPerDocument: false }));
     registerTrees(ext, context);
     registerCommands(ext, context);
     ext.ready.then(() => Promise.all([ext.proceduresTree, ext.globalsTree, ext.devicesTree, ext.panelsTree]
