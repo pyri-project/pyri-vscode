@@ -39,8 +39,11 @@ What you get in VS Code:
    `CAMERA_VIEW=pixijs podman/run_vscode_test.sh` tests the other camera view mode.
    `podman/node.sh node test/camera_mjpeg.mjs` tests the MJPEG stream without VS Code.
    `podman/run_mirror_test.sh` runs the browser-only mirror test.
-4. To try it interactively in a desktop VS Code, point `pyri.serverUrl` at a running pyri-webui-server and open
-   this folder with `code --extensionDevelopmentPath=.` (`npm install` first, in a node container). Not tried yet.
+4. To try it in your desktop VS Code: start a PyRI server on localhost:8000, either your own PyRI or the stack
+   with its ports published on 127.0.0.1 (`PUBLISH=1 podman/stack.sh start`), then
+   `code --extensionDevelopmentPath=$PWD --user-data-dir=/tmp/pyri-vscode-local` (`npm install` first, in a node
+   container; VS Code's own Node runs the extension). Another server: setting `pyri.serverUrl`. If VS Code exits at
+   start with EMFILE in its logs, raise `fs.inotify.max_user_instances`.
 
 ## Layout
 - `extension/extension.cjs`: the extension (plain CommonJS, no build). Trees, the `pyri:` file system, commands,

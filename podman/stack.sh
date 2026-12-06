@@ -6,7 +6,7 @@
 # Reuses pyri-integration-tests' browser image and its WebUI static data directory (run
 # pyri-integration-tests/podman/run_tests.sh --browser once to set them up).
 #
-# Usage: podman/stack.sh start|stop|logs
+# Usage: [PUBLISH=1] podman/stack.sh start|stop|logs
 # Environment: PYRI_SRC_DIR (default /home/wasonj/pyri/software), PYRI_WEBUI_STATIC
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +31,15 @@ start) ;;
 esac
 
 podman pod rm -f "$pod" >/dev/null 2>&1 || true
-podman pod create --name "$pod" --network none >/dev/null
+# PUBLISH=1: publish the stack's ports on 127.0.0.1 (the WebUI on http://localhost:8000/, the pyri-core services
+# and the sim's robot, gripper and camera), for VS Code on the host. Default: the pod has no network.
+PORTS="8000 52511 52521 55906 55916 55917 55918 55919 55920 55921 59823 59901 59902 59903 59905 59906"
+if [ "${PUBLISH:-0}" = 1 ]; then
+    # shellcheck disable=SC2046
+    podman pod create --name "$pod" $(for p in $PORTS; do echo "-p 127.0.0.1:$p:$p"; done) >/dev/null
+else
+    podman pod create --name "$pod" --network none >/dev/null
+fi
 mkdir -p "$out"
 mounts=""
 for p in $PACKAGES; do mounts="$mounts -v $src/$p:/src/$p:ro,Z"; done
