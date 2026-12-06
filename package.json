@@ -15,6 +15,7 @@
     "vscode": "^1.90.0"
   },
   "main": "./extension/extension.cjs",
+  "icon": "media/pyri_logo.png",
   "activationEvents": [
     "onStartupFinished"
   ],

@@ -205,7 +205,7 @@ class PanelView {
         const media = vscode.Uri.file(path.join(repo, "media"));
         this.panel = vscode.window.createWebviewPanel("pyri.panel", info.panel_title, vscode.ViewColumn.Active,
             { enableScripts: true, localResourceRoots: [media] });
-        this.panel.iconPath = vscode.Uri.file(path.join(repo, "media", "pyri.svg"));
+        this.panel.iconPath = vscode.Uri.file(path.join(repo, "media", "pyri_moth.svg"));
         this.islandSeq = 0;
         this.islandPending = new Map();
         this._setHtml(media).catch(e => ext.log.error(`Panel ${info.panel_id}: ${e.stack ?? e}`));
