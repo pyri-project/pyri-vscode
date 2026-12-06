@@ -23,6 +23,8 @@ class PyriExtension {
         this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
         this.stopStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
         this.panels = new Map(); // panel_id -> PanelView
+        // The tab that shows the overlays (dialogs and modals PyRI adds to <body>): the tab last interacted with
+        this.overlayOwner = null;
         this.loaded = false;
         context.subscriptions.push(this.output, this.log, this.status, this.stopStatus);
         this.ready = this._start();
@@ -197,11 +199,13 @@ class PyriExtension {
 
 // --- One webview tab mirroring one PyRI panel
 
+// Events that don't move the overlays to the tab they come from
+const PASSIVE_EVENTS = new Set(["focusout", "pointerleave", "pointercancel"]);
+
 class PanelView {
     constructor(ext, info) {
         this.ext = ext;
         this.info = info;
-        this.mirrors = [];
         const media = vscode.Uri.file(path.join(repo, "media"));
         this.panel = vscode.window.createWebviewPanel("pyri.panel", info.panel_title, vscode.ViewColumn.Active,
             { enableScripts: true, localResourceRoots: [media] });
@@ -210,8 +214,12 @@ class PanelView {
         this.islandPending = new Map();
         this._setHtml(media).catch(e => ext.log.error(`Panel ${info.panel_id}: ${e.stack ?? e}`));
         this.panel.webview.onDidReceiveMessage((m) => this._onMessage(m));
-        this.panel.onDidChangeViewState(({ webviewPanel }) => { if (!webviewPanel.visible) this._disposeMirrors(); });
+        this.panel.onDidChangeViewState(({ webviewPanel }) => {
+            if (!webviewPanel.visible) this._disposeMirrors();
+            else if (webviewPanel.active && !ext.overlayOwner) this._claimOverlay();
+        });
         this.panel.onDidDispose(() => {
+            this.disposed = true;
             this._disposeMirrors();
             ext.panels.delete(info.panel_id);
             if (info.closeable) ext.bridge.close_panel(info.panel_id);
@@ -265,7 +273,7 @@ let reported = false;
 // Test hook (test/vscode/suite.cjs): dispatch DOM events on the element with the given text, as a user's input
 // would, so they go through the mirror client to the runtime
 function testInput({ text, events }) {
-    const els = [...document.querySelectorAll("#mirror button, #mirror label, #mirror a")];
+    const els = [...document.querySelectorAll("#mirror button, #mirror label, #mirror a, #overlay button, #overlay label, #overlay a")];
     const el = els.find(e => e.textContent.trim() === text);
     if (!el) return vscode.postMessage({ type: "testInputDone", ok: false, text });
     for (const type of events) {
@@ -280,6 +288,12 @@ window.addEventListener("message", (e) => {
         const { id, seq, bytes } = e.data.islandFrame;
         const done = (shown, error) => vscode.postMessage({ type: "islandShown", seq, shown, error });
         return islands ? islands.showFrame(id, bytes).then(done, (err) => done(false, String(err))) : done(false);
+    }
+    if (e.data.probe === "overlay") {
+        // Test hook: what the tab's overlay shows
+        const o = document.getElementById("overlay");
+        return vscode.postMessage({ type: "probe", nodes: o.getElementsByTagName("*").length,
+            modals: [...o.querySelectorAll(".modal-title")].map(t => t.textContent.trim()) });
     }
     if (e.data.probe === "camera") {
         // Test hook: what the camera views show
@@ -312,10 +326,15 @@ vscode.postMessage({ type: "ready" });
     }
 
     /** For the tests: what the camera views show */
-    probeCamera() {
+    probeCamera() { return this._probe("camera"); }
+
+    /** For the tests: what the tab's overlay shows */
+    probeOverlay() { return this._probe("overlay"); }
+
+    _probe(what) {
         return new Promise((resolve) => {
             this._probeResolve = resolve;
-            this.panel.webview.postMessage({ probe: "camera" });
+            this.panel.webview.postMessage({ probe: what });
         });
     }
 
@@ -328,10 +347,40 @@ vscode.postMessage({ type: "ready" });
     }
 
     _disposeMirrors() {
-        for (const m of this.mirrors) m.dispose();
-        this.mirrors = [];
-        this.panelMirror = this.overlayMirror = null;
+        this.panelMirror?.dispose();
+        this.panelMirror = null;
+        this._setOverlay(false);
         this.rendered = null;
+        if (this.ext.overlayOwner === this) {
+            // Hand the overlays to another tab that is showing: the active one, else any visible one
+            this.ext.overlayOwner = null;
+            const views = [...this.ext.panels.values()].filter(v => v !== this && !v.disposed && v.panelMirror);
+            (views.find(v => v.panel.active) ?? views.find(v => v.panel.visible))?._claimOverlay();
+        }
+    }
+
+    /** Show the overlays (dialogs, modals and toasts PyRI adds to <body>, outside the panels) in this tab only */
+    _claimOverlay() {
+        const ext = this.ext;
+        if (ext.overlayOwner !== this) {
+            const previous = ext.overlayOwner;
+            ext.overlayOwner = this;
+            previous?._setOverlay(false);
+        }
+        this._setOverlay(true);
+    }
+
+    _setOverlay(on) {
+        const rt = this.ext.rt;
+        if (on && !this.overlayMirror && this.panelMirror) {
+            this.overlayMirror = new this.ext.DomMirror(rt.window, rt.window.document.body,
+                (message) => this.panel.webview.postMessage({ target: "overlay", message }), (n) => rt.isAppNode(n));
+        } else if (!on && this.overlayMirror) {
+            this.overlayMirror.dispose();
+            this.overlayMirror = null;
+            // Empty the tab's overlay
+            if (!this.disposed) this.panel.webview.postMessage({ target: "overlay", message: { type: "snapshot", rootId: null, children: [] } });
+        }
     }
 
     _onMessage(m) {
@@ -344,10 +393,7 @@ vscode.postMessage({ type: "ready" });
             const root = rt.panelRoot(this.info.panel_id);
             if (!root) return;
             this.panelMirror = new this.ext.DomMirror(rt.window, root, post("panel"));
-            // Dialogs, modals and toasts are added to <body>, outside the panels
-            this.overlayMirror = new this.ext.DomMirror(rt.window, rt.window.document.body, post("overlay"),
-                (n) => rt.isAppNode(n));
-            this.mirrors = [this.panelMirror, this.overlayMirror];
+            if (!this.ext.overlayOwner || this.ext.overlayOwner === this || this.panel.active) this._claimOverlay();
         } else if (m.type === "islandShown") {
             if (m.error) this.ext.log.warn(`Panel ${this.info.panel_id}: image view: ${m.error}`);
             this.islandPending.get(m.seq)?.();
@@ -365,6 +411,8 @@ vscode.postMessage({ type: "ready" });
         } else if (m.type === "size") {
             if (this.panel.active) rt.setViewportSize(m.width, m.height);
         } else if (m.target === "panel") {
+            // The overlays a click here opens show in this tab: move them here first
+            if (!PASSIVE_EVENTS.has(m.event?.type)) this._claimOverlay();
             this.panelMirror?.handleEvent(m.event);
         } else if (m.target === "overlay") {
             this.overlayMirror?.handleEvent(m.event);

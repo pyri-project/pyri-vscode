@@ -126,7 +126,9 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
   Procedures panel, New PyRI procedure) open a VS Code editor.
 - Webview tabs aren't kept alive while hidden: the mirror is disposed and rebuilt from a snapshot when the tab is
   shown again. A tab only costs runtime work while it's visible.
-- Dialogs, modals and toasts appended to `<body>` are mirrored into every open tab (an overlay mirror per tab).
+- Dialogs, modals and toasts appended to `<body>` are mirrored into one tab: the tab last interacted with (a click
+  there moves the overlay mirror to it before the click reaches the runtime, so the dialog it opens shows there).
+  When that tab is hidden or closed, the active (else any visible) tab takes them over.
 - Bug found and fixed: Vue 2 replaces the mount element `#pyri-webui-browser-app`, so "body minus the app" has to
   look for the layout element (`PyriRuntime.isAppNode`). Before the fix, every tab showed all the panels under a
   modal backdrop.
@@ -147,7 +149,8 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
 - The first-ever VS Code test run had one renderer crash (code 133) in Xvfb. It didn't come back in the next 7
   runs.
 - Webview CSS is the WebUI's Bootstrap 4 light theme, so the tabs don't follow VS Code's dark theme.
-- Overlays show in every open tab, not only the one the user is using.
+- ~~Overlays show in every open tab~~: fixed, they show in the tab last interacted with (test: "a dialog shows only
+  in the tab it was opened from"). A dialog opened from native UI (a tree command) shows in that tab too.
 - All panels share one jsdom viewport size (the active tab's size).
 
 ### Blockly editor (passed)

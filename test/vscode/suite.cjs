@@ -182,6 +182,27 @@ async function run() {
         await ext.showPanel("jog");
         await until(() => jog.panelMirror, 10000, "jog mirror rebuilt");
     });
+    await check("a dialog shows only in the tab it was opened from (two tabs side by side)", async () => {
+        const devices = await ext.showPanel("devices");
+        const jog = await ext.showPanel("jog");
+        await vscode.commands.executeCommand("workbench.action.moveEditorToNextGroup");
+        await until(() => devices.panelMirror && jog.panelMirror && devices.panel.visible && jog.panel.visible, 15000,
+                    "Devices and Jogging both showing");
+        await until(() => jog.rendered && devices.rendered, 15000, "both rendered");
+        assert.ok((await devices.testInput("Add Device", ["click"])).ok, "no Add Device button");
+        const shown = await until(async () => {
+            const o = await devices.probeOverlay();
+            return o.modals.includes("Add Device") && o;
+        }, 15000, "Add Device dialog in the Devices tab");
+        await sleep(1000);
+        screenshot("07_dialog_one_tab");
+        const other = await jog.probeOverlay();
+        assert.equal(other.nodes, 0, `the Jogging tab shows the dialog too: ${JSON.stringify(other)} (Devices: ${JSON.stringify(shown)})`);
+        // Close it from the dialog's own button, in the tab that shows it
+        assert.ok((await devices.testInput("Close", ["click"])).ok, "no Close button");
+        await until(async () => !(await devices.probeOverlay()).modals.includes("Add Device"), 15000, "dialog closed");
+        await vscode.commands.executeCommand("workbench.action.joinAllGroups");
+    });
     await check("Blockly procedure: edit in the Blockly editor, save, run", async () => {
         await ext.call("new_procedure", "vscode_blockly", "blockly");
         await ext.proceduresTree.refresh();
