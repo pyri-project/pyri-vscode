@@ -10,7 +10,10 @@ fs.mkdirSync(path.join(userDir, "User"), { recursive: true });
 fs.writeFileSync(path.join(userDir, "User", "settings.json"),
                  JSON.stringify({ "pyri.cameraView": process.env.PYRI_CAMERA_VIEW ?? "mjpeg",
                                  // VS Code's built-in chat (agent host) crashed the renderer in some runs (code 133)
-                                 "chat.disableAIFeatures": true }, null, 2));
+                                 "chat.disableAIFeatures": true,
+                                 // THEME (podman/run_vscode_test.sh): a color theme, e.g. "Default Light Modern"
+                                 ...(process.env.PYRI_THEME ? { "workbench.colorTheme": process.env.PYRI_THEME } : {}) },
+                                 null, 2));
 runTests({
     vscodeExecutablePath: fs.readFileSync("/opt/vscode-test/executable", "utf8").trim(),
     extensionDevelopmentPath: repo,

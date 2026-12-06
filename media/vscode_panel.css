@@ -12,3 +12,108 @@ body {
 pre, code, kbd, samp, .text-monospace {
     font-family: var(--vscode-editor-font-family, monospace);
 }
+
+/* --- Colors from the VS Code theme (dark, light or high contrast): Bootstrap 4's light colors mapped to VS Code's
+   theme variables. Selectors copy Bootstrap's where specificity matters, so these win by coming later. */
+html, body {
+    background: var(--vscode-editor-background);
+    color: var(--vscode-foreground);
+}
+a { color: var(--vscode-textLink-foreground); }
+a:hover { color: var(--vscode-textLink-activeForeground); }
+hr, .border, .border-top, .border-bottom, .border-left, .border-right { border-color: var(--vscode-panel-border) !important; }
+.text-muted { color: var(--vscode-descriptionForeground) !important; }
+.text-dark { color: var(--vscode-foreground) !important; }
+.bg-white, .bg-light { background-color: var(--vscode-editor-background) !important; }
+/* The terminal output (bg-dark text-light): VS Code's terminal colors */
+.bg-dark { background-color: var(--vscode-terminal-background, var(--vscode-panel-background)) !important; }
+.bg-dark.text-light, .bg-dark .text-light { color: var(--vscode-terminal-foreground, var(--vscode-foreground)) !important; }
+
+/* Cards, modals, dropdowns, list groups */
+.card, .list-group-item, .dropdown-menu, .popover, .toast {
+    background-color: var(--vscode-editorWidget-background);
+    color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+    border-color: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+}
+.card-header, .card-footer { background-color: var(--vscode-sideBarSectionHeader-background, transparent); border-color: var(--vscode-panel-border); }
+.modal-content {
+    background-color: var(--vscode-editorWidget-background);
+    color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+    border-color: var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+    box-shadow: 0 0 8px 2px var(--vscode-widget-shadow);
+}
+/* PyRI's style.css gives modal headers and footers a near-black band: the theme's tab strip colors instead */
+.modal-header, .modal-footer {
+    color: var(--vscode-foreground);
+    background-color: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
+    border-color: var(--vscode-panel-border);
+}
+.close { color: var(--vscode-foreground); text-shadow: none; }
+.close:hover { color: var(--vscode-foreground); }
+.modal-backdrop.show { opacity: 0.6; }
+.dropdown-item { color: var(--vscode-foreground); }
+.dropdown-item:hover, .dropdown-item:focus { color: var(--vscode-list-hoverForeground, var(--vscode-foreground)); background-color: var(--vscode-list-hoverBackground); }
+.dropdown-item.active, .dropdown-item:active { color: var(--vscode-list-activeSelectionForeground); background-color: var(--vscode-list-activeSelectionBackground); }
+.list-group-item.active { color: var(--vscode-list-activeSelectionForeground); background-color: var(--vscode-list-activeSelectionBackground); border-color: var(--vscode-list-activeSelectionBackground); }
+.nav-tabs { border-color: var(--vscode-panel-border); }
+.nav-tabs .nav-link.active, .nav-tabs .nav-item.show .nav-link {
+    color: var(--vscode-foreground); background-color: var(--vscode-editor-background);
+    border-color: var(--vscode-panel-border) var(--vscode-panel-border) var(--vscode-editor-background);
+}
+.nav-tabs .nav-link:hover { border-color: var(--vscode-panel-border); }
+
+/* Form controls: VS Code's inputs and dropdowns */
+.form-control, .custom-select, .form-control:focus {
+    background-color: var(--vscode-input-background);
+    color: var(--vscode-input-foreground);
+    border-color: var(--vscode-input-border, var(--vscode-panel-border));
+}
+.custom-select {
+    background-color: var(--vscode-dropdown-background);
+    color: var(--vscode-dropdown-foreground);
+    border-color: var(--vscode-dropdown-border, var(--vscode-panel-border));
+}
+.form-control:focus, .custom-select:focus { border-color: var(--vscode-focusBorder); box-shadow: 0 0 0 1px var(--vscode-focusBorder); }
+.form-control::placeholder { color: var(--vscode-input-placeholderForeground); }
+.form-control:disabled, .form-control[readonly] { background-color: var(--vscode-editor-background); opacity: 0.8; }
+.input-group-text { background-color: var(--vscode-editorWidget-background); color: var(--vscode-foreground); border-color: var(--vscode-panel-border); }
+option { background-color: var(--vscode-dropdown-listBackground, var(--vscode-dropdown-background)); color: var(--vscode-dropdown-foreground); }
+
+/* Tables, including bootstrap-table's */
+.table { color: var(--vscode-foreground); }
+.table th, .table td, .table thead th, .table-bordered, .table-bordered th, .table-bordered td,
+.bootstrap-table .fixed-table-container, .bootstrap-table .fixed-table-container.fixed-height:not(.has-footer),
+.bootstrap-table .fixed-table-container .table thead th { border-color: var(--vscode-panel-border); }
+.table .thead-light th { color: var(--vscode-foreground); background-color: var(--vscode-editorWidget-background); border-color: var(--vscode-panel-border); }
+.table-striped tbody tr:nth-of-type(odd) { background-color: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.08)); }
+.table-hover tbody tr:hover { color: var(--vscode-foreground); background-color: var(--vscode-list-hoverBackground); }
+.table-active, .table-active > th, .table-active > td,
+.bootstrap-table .fixed-table-container .table tbody tr.selected td { background-color: var(--vscode-list-inactiveSelectionBackground); }
+.page-link { color: var(--vscode-textLink-foreground); background-color: var(--vscode-editor-background); border-color: var(--vscode-panel-border); }
+.page-item.active .page-link { color: var(--vscode-button-foreground); background-color: var(--vscode-button-background); border-color: var(--vscode-button-background); }
+.page-item.disabled .page-link { color: var(--vscode-disabledForeground); background-color: var(--vscode-editor-background); border-color: var(--vscode-panel-border); }
+
+/* Buttons: primary is VS Code's button, secondary and dark (PyRI's button groups) its secondary button; an active
+   button in a group (the jog speed, the joystick mode) gets the primary color. Success/danger/warning keep their
+   meaning (Bootstrap's colors). */
+.btn-primary, .btn-primary:hover, .btn-primary:focus,
+.btn-primary:not(:disabled):not(.disabled).active, .btn-primary:not(:disabled):not(.disabled):active {
+    color: var(--vscode-button-foreground); background-color: var(--vscode-button-background); border-color: var(--vscode-button-border, var(--vscode-button-background));
+}
+.btn-primary:hover { background-color: var(--vscode-button-hoverBackground); }
+.btn-secondary, .btn-dark, .btn-light, .btn-secondary:focus, .btn-dark:focus, .btn-light:focus {
+    color: var(--vscode-button-secondaryForeground); background-color: var(--vscode-button-secondaryBackground);
+    border-color: var(--vscode-button-secondaryBorder, var(--vscode-button-border, var(--vscode-button-secondaryBackground)));
+}
+.btn-secondary:hover, .btn-dark:hover, .btn-light:hover {
+    color: var(--vscode-button-secondaryForeground); background-color: var(--vscode-button-secondaryHoverBackground);
+    border-color: var(--vscode-button-secondaryBorder, var(--vscode-button-border, var(--vscode-button-secondaryHoverBackground)));
+}
+.btn-secondary:not(:disabled):not(.disabled).active, .btn-secondary:not(:disabled):not(.disabled):active,
+.btn-dark:not(:disabled):not(.disabled).active, .btn-dark:not(:disabled):not(.disabled):active,
+.btn-light:not(:disabled):not(.disabled).active, .btn-light:not(:disabled):not(.disabled):active {
+    color: var(--vscode-button-foreground); background-color: var(--vscode-button-background); border-color: var(--vscode-button-background);
+}
+.btn:focus, .btn.focus { box-shadow: 0 0 0 1px var(--vscode-focusBorder) !important; }
+.btn-outline-secondary, .btn-outline-dark { color: var(--vscode-foreground); border-color: var(--vscode-panel-border); }
+.btn-outline-secondary:hover, .btn-outline-dark:hover { color: var(--vscode-foreground); background-color: var(--vscode-list-hoverBackground); }

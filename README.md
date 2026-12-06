@@ -201,7 +201,16 @@ have, so it failed in the runtime ("HTMLCanvasElement.getContext not implemented
 `media/vscode_panel.css` is loaded in the webview tabs after PyRI's stylesheets (the browser WebUI doesn't load it):
 the root font size becomes VS Code's UI font size (`--vscode-font-size`, 13px, instead of the browser's 16px), and the
 fonts VS Code's. Bootstrap 4 and PyRI's templates size nearly everything in rem, so text, buttons, inputs and spacing
-shrink together. Colors are still Bootstrap's light theme.
+shrink together.
 
-The test profile sets `chat.disableAIFeatures`: VS Code's built-in chat (its "agent host") crashed the window's
-renderer (code 133) in 2 of 3 runs, right after the first editor opened. 3 of 3 runs passed with it disabled.
+The same file maps Bootstrap's colors to VS Code's theme variables (`--vscode-editor-background`,
+`--vscode-button-*`, `--vscode-input-*`, ...), so the panels follow the VS Code theme: dark, light or high
+contrast. Primary buttons and the active button of a group (jog speed, joystick mode) are VS Code's button;
+secondary and dark buttons its secondary button; success/danger/warning keep Bootstrap's colors. PyRI's dark modal
+header/footer band becomes the theme's tab strip color. The suite runs in another theme with
+`THEME="Default Light Modern" podman/run_vscode_test.sh` (screenshots 08_light_theme_*).
+
+Known issue: VS Code's window renderer sometimes crashes (code 133) during the "edit, save, reopen" check, about 1
+run in 4, in both themes. It's a native crash inside VS Code 1.149 under Xvfb, right after "An unknown error
+occurred" from the workbench; rerunning passes. Disabling VS Code's chat (`chat.disableAIFeatures` in the test
+profile) seemed to help at first but didn't stop it. Not investigated further.

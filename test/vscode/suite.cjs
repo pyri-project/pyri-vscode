@@ -173,6 +173,10 @@ async function run() {
         assert.ok(after < before - 1, `J1 went from ${before} to ${after}`);
         await sleep(1000);
         assert.ok(Math.abs(j1() - after) < 0.5, "J1 kept moving after the release");
+        // Jog back up, so repeated runs on the same stack don't walk J1 into its limit
+        await press("J1+", ["pointerdown"]);
+        await sleep(2000);
+        await press("J1+", ["pointerup"]);
         screenshot("05_jogged");
     });
     await check("a mirrored panel tab rebuilds after being hidden", async () => {

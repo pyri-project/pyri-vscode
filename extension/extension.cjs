@@ -254,7 +254,7 @@ class PanelView {
 <meta http-equiv="Content-Security-Policy" content="${csp.join("; ")}">
 <style>${this.ext.css}</style>
 <link rel="stylesheet" href="${vscodeCss}">
-<style>html, body { height: 100%; margin: 0; padding: 0; background: #fff; color: #212529 }
+<style>html, body { height: 100%; margin: 0; padding: 0 }
 #mirror { position: relative; height: 100%; overflow: auto } .card-view .card-view-title { width: 9rem }</style>
 </head><body>
 <div id="mirror" class="pyri-vscode-panel"></div><div id="overlay"></div>
