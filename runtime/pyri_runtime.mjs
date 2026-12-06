@@ -18,7 +18,7 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PyRI</titl
 
 /**
  * Events: "stylesheet" (url), "panelAdded" (info), "panelSelected" (panel_id), "loadError" ({title, details}),
- * "console" (level, text).
+ * "console" (level, text), "output" ([[line, cssClass]...]), "openProcedure" (name).
  */
 export class PyriRuntime extends EventEmitter {
     constructor(serverUrl) {
@@ -57,6 +57,8 @@ export class PyriRuntime extends EventEmitter {
             panelAdded: (json) => { const info = JSON.parse(json); this.panels.set(info.panel_id, info);
                                     this.emit("panelAdded", info); },
             panelSelected: (panelId) => this.emit("panelSelected", panelId),
+            output: (json) => this.emit("output", JSON.parse(json)),
+            openProcedure: (name) => this.emit("openProcedure", name),
         };
         // index.html loads jQuery before anything else
         win.eval(await (await win.fetch("/deps/jquery/dist/jquery.min.js")).text());

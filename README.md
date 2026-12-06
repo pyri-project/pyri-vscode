@@ -43,3 +43,12 @@ Result: all 8 default panels (Welcome, Devices, Procedures, Globals, Output, Mai
 and render, including the robotics and vision plugins. The core sees all 14 devices, the Devices table
 (bootstrap-table) fills, and Jog shows joint data. Startup takes about 3.5 s. The Procedures and Cameras tables
 were still empty after 4 s; not yet investigated.
+
+### Step 3: bridge API (passed)
+`runtime/python/pyri_vscode_shims/bridge.py` is what the native VS Code UI calls, through the same runtime and the
+core's service clients. It covers procedures (list, get, set, new, copy, delete, run, stop all), globals (list, get,
+and set for string and numeric types), devices (status and flags from `pyri.webui_browser.util`, like the Devices
+panel), and output. `test/bridge.mjs` checks all of them against the stack.
+- Output is forwarded by hooking the Output panel's terminal component (`append_output_line(s)`), so there's only
+  one sandbox output subscription. It only gets output printed after it subscribes, which happens a few seconds
+  after loading.
