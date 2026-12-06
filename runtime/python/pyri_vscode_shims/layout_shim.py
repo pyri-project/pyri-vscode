@@ -1,0 +1,80 @@
+"""Replacement for pyri.webui_browser.golden_layout.PyriGoldenLayout, with the same API (add_panel, select_panel,
+get_panel_pyobj, get_panel_pyobj_wait, layout) and no Golden Layout.
+
+Each panel renders in its own wrapper element (data-pyri-panel-id), which is the root a VS Code view mirrors. The host
+is told about each panel (pyriVSCodeHost.panelAdded / panelSelected) and decides where it goes."""
+import json
+from pyri.webui_browser.pyri_vue import PyriVue, VueComponent, vue_data, vue_prop, vue_register_component
+from pyri.webui_browser.util import to_js2
+import js
+
+_template = """
+<div class="pyri-vscode-layout">
+    <div v-for="panel in panels" :key="panel.panel_id" :ref="'goldenlayout_vue_panel_wrapper_' + panel.panel_id"
+         class="pyri-vscode-panel" :data-pyri-panel-id="panel.panel_id">
+      <component :is="panel.component_type" :ref="'goldenlayout_vue_panel_component_' + panel.panel_id"
+      :component_info="panel.component_info"/>
+    </div>
+</div>
+"""
+
+
+# VueComponent is applied in install(): it needs Vue, which PyriWebUIBrowser.init_plugins() loads
+class PyriVSCodeLayout(PyriVue):
+
+    vue_template = _template
+
+    component_info = vue_prop()
+
+    panels = vue_data(lambda: [])
+
+    def __init__(self):
+        super().__init__()
+        self.panel_configs = {}
+
+    @property
+    def layout(self):
+        # Golden Layout's object: nothing uses it outside golden_layout.py
+        return None
+
+    async def add_panel(self, panel_config: "PyriGoldenLayoutPanelConfig", parent_panel_id: str = "root"):
+        if panel_config.component_type in ("stack", "golden-layout-stack"):
+            return
+        self.panel_configs[panel_config.panel_id] = panel_config
+        self.panels.push(to_js2(panel_config._asdict()))
+        await self.next_tick()
+        await self.get_panel_pyobj_wait(panel_config.panel_id)
+        js.window.pyriVSCodeHost.panelAdded(json.dumps({
+            "panel_id": panel_config.panel_id,
+            "panel_title": panel_config.panel_title,
+            "component_type": panel_config.component_type,
+            "closeable": panel_config.closeable,
+        }))
+
+    async def select_panel(self, panel_id: str):
+        js.window.pyriVSCodeHost.panelSelected(panel_id)
+
+    def get_panel_pyobj(self, panel_id):
+        return self.get_ref_pyobj('goldenlayout_vue_panel_component_' + panel_id, 0)
+
+    async def get_panel_pyobj_wait(self, panel_id, timeout=2.5):
+        panel_pyobj = await self.get_ref_pyobj_wait('goldenlayout_vue_panel_component_' + panel_id, index=0,
+                                                    timeout=timeout)
+        if hasattr(panel_pyobj, "wait_core"):
+            await panel_pyobj.wait_core(timeout)
+        return panel_pyobj
+
+    def get_panel_wrapper(self, panel_id):
+        return getattr(self.refs, 'goldenlayout_vue_panel_wrapper_' + panel_id)[0]
+
+
+def _register_vue_components():
+    vue_register_component("pyri-golden-layout", PyriVSCodeLayout)
+
+
+def install():
+    """Call after Vue is loaded (golden_layout.py creates its Vue component on import), before PyriWebUIBrowser.run()
+    imports golden_layout and calls golden_layout.register_vue_components()"""
+    from pyri.webui_browser import golden_layout
+    VueComponent(PyriVSCodeLayout)
+    golden_layout.register_vue_components = _register_vue_components

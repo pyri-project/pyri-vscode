@@ -26,3 +26,20 @@ The PyRI repositories are not modified. Everything here is shims, a bridge API a
   `WebSocket`). `DeviceManagerClient` lists the devices, and the variable_storage client reads a procedure.
 - Gotcha: an uncaught PythonError makes Node print Pyodide's 65 KB minified source line and hide the message.
   `node --import ./spike/catch.mjs` prints the error instead.
+
+### Step 2: the full core headless in Node (passed)
+`test/headless_core.mjs` starts the unchanged `PyriWebUIBrowser` against the stack with the shims in
+`runtime/python/pyri_vscode_shims`:
+- `loader_shim.ShimJsLoader` replaces `core.js_loader`, an instance attribute. Classic scripts are fetched and run
+  with `window.eval`. Stylesheets aren't loaded in jsdom but recorded for the webviews. Golden Layout's ES module is
+  skipped.
+- `layout_shim` registers its own `pyri-golden-layout`, with the same API, by overriding
+  `golden_layout.register_vue_components`. It has to be installed after `core.init_plugins()`, because
+  `golden_layout.py` creates its Vue component at import time and so needs Vue.
+- `runtime/pyri_runtime.mjs` does the job of index.html + webui_bootstrap.js: it gets /config and the wheels from
+  pyri-webui-server, gives the jsdom window `fetch` and `pyriShowLoadError`, and starts the core.
+
+Result: all 8 default panels (Welcome, Devices, Procedures, Globals, Output, Main program, Jog, Cameras) mount
+and render, including the robotics and vision plugins. The core sees all 14 devices, the Devices table
+(bootstrap-table) fills, and Jog shows joint data. Startup takes about 3.5 s. The Procedures and Cameras tables
+were still empty after 4 s; not yet investigated.
