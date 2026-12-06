@@ -52,3 +52,22 @@ panel), and output. `test/bridge.mjs` checks all of them against the stack.
 - Output is forwarded by hooking the Output panel's terminal component (`append_output_line(s)`), so there's only
   one sandbox output subscription. It only gets output printed after it subscribes, which happens a few seconds
   after loading.
+
+### Step 4: DOM mirror (passed)
+- `runtime/dom_mirror.mjs` (server side) sends a snapshot of a subtree, then incremental ops from a
+  MutationObserver: `children` replaces a child list with refs to known nodes plus new serialized nodes; there are
+  also `attr`, `text` and `prop` ops. Form control state (value, checked, selectedIndex) is polled every 250 ms,
+  because Vue sets it as properties, which MutationObserver doesn't see. Client events are replayed on the jsdom node:
+  form state is set first, then a synthetic event of the matching class is dispatched.
+- `media/mirror_client.js` (client side, plain script): rebuilds the DOM and forwards click, pointer, input,
+  change, key, submit and focus events. It takes pointer capture on pointerdown so the release always arrives, and
+  doesn't overwrite a control's value while it has focus.
+- `runtime/stylesheets.mjs`: the mirror page has another origin than pyri-webui-server, so FontAwesome's fonts were
+  blocked (no CORS). The CSS is now inlined: woff2 fonts and images become data: URIs, and the other font formats
+  become empty data: URIs.
+- jsdom does no layout, so `clientWidth`/`innerWidth` return a viewport size set by the host (1280x800 by default).
+- `podman/run_mirror_test.sh` (Playwright, Chromium, in the pod): the mirrored Devices panel renders (with
+  bootstrap-table and icons), and in the mirrored Jog panel, "Enable Jog" plus holding J1+ for 2 s moves the sim
+  robot's J1, which stops on release. Screenshots go in /tmp/pyri-vscode-mirror-test.
+- The Devices/Procedures/Globals tables use bootstrap-table's card view. That's PyRI's own setting
+  (`"cardView": True`), not a mirror problem.

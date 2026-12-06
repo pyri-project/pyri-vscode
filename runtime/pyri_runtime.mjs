@@ -49,6 +49,7 @@ export class PyriRuntime extends EventEmitter {
         const dom = new JSDOM(PAGE, { url: this.serverUrl, runScripts: "outside-only", pretendToBeVisual: true,
                                       virtualConsole });
         const win = this.window = dom.window;
+        this._installViewport(win);
         // jsdom has no fetch: use Node's, with URLs relative to the page
         win.fetch = (input, init) => fetch(typeof input === "string" ? new URL(input, this.serverUrl) : input, init);
         win.pyriShowLoadError = (title, details) => this.emit("loadError", { title, details: String(details ?? "") });
@@ -100,6 +101,29 @@ export class PyriRuntime extends EventEmitter {
         } finally {
             this.off("loadError", onError);
         }
+    }
+
+    // jsdom does no layout: every size is 0. Components that measure (bootstrap-table picks its mobile card view
+    // when the page is narrow) get the size of the views showing the panels, set with setViewportSize.
+    _installViewport(win) {
+        this.viewport = { width: 1280, height: 800 };
+        const vp = this.viewport;
+        const size = (prop) => ({ configurable: true, get: () => vp[prop] });
+        for (const el of [win.document.documentElement, win.document.body]) {
+            Object.defineProperty(el, "clientWidth", size("width"));
+            Object.defineProperty(el, "clientHeight", size("height"));
+        }
+        Object.defineProperty(win, "innerWidth", size("width"));
+        Object.defineProperty(win, "innerHeight", size("height"));
+        Object.defineProperty(win, "outerWidth", size("width"));
+        Object.defineProperty(win, "outerHeight", size("height"));
+    }
+
+    setViewportSize(width, height) {
+        if (width === this.viewport.width && height === this.viewport.height) return;
+        this.viewport.width = width;
+        this.viewport.height = height;
+        this.window.dispatchEvent(new this.window.Event("resize"));
     }
 
     panelRoot(panelId) {

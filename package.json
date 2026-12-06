@@ -5,6 +5,7 @@
   "description": "Prototype: PyRI in VS Code with one shared Pyodide runtime and server-side DOM rendering",
   "dependencies": {
     "jsdom": "^26.1.0",
-    "pyodide": "314.0.8"
+    "pyodide": "314.0.8",
+    "ws": "^8.18.0"
   }
 }
