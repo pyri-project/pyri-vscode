@@ -11,6 +11,7 @@
   "displayName": "PyRI",
   "publisher": "pyri-project",
   "version": "0.0.1",
+  "license": "Apache-2.0",
   "engines": {
     "vscode": "^1.90.0"
   },
