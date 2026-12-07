@@ -1,26 +1,22 @@
-"""Replacement for pyri.webui_browser.js_loader.JsLoader under jsdom.
+"""The WebUI's JavaScript loader (pyri.webui_browser.js_loader.JsLoader) for jsdom.
 
 jsdom can't load ES modules, and fetching stylesheets does nothing for a page nobody sees. So:
 - classic scripts are fetched and run with window.eval (same effect as a <script src> tag);
 - stylesheets are not loaded in jsdom, but recorded and sent to the host, so the webviews that mirror the panels
   load them;
-- module scripts are skipped (Golden Layout is the only one, and the layout shim replaces it);
-- PixiJS and the vision plugin's pyri_image_view.js are skipped: the host's PyriImageView stand-in
-  (runtime/image_view.mjs) replaces them, and they run in the webview instead in the "pixijs" camera view mode."""
+- module scripts are skipped (Golden Layout is the only one, and the VS Code layout replaces it).
+
+The vision plugin doesn't load PixiJS here: the extension provides window.PyriImageView (runtime/image_view.mjs)."""
+
 import asyncio
 import js
 from pyri.webui_browser.js_loader import JsLoader
 
 
-# Scripts the host replaces (see runtime/image_view.mjs)
-SKIPPED_SCRIPT_URLS = ("/deps/pixi.js/dist/pixi.min.js",)
-SKIPPED_SCRIPT_TEXTS = ("pyri_image_view.js",)
-
-
-class ShimJsLoader(JsLoader):
-    def __init__(self, host):
+class VSCodeJsLoader(JsLoader):
+    def __init__(self, vscode):
         super().__init__()
-        self._host = host
+        self._vscode = vscode
         self.stylesheets = []
         self.skipped = []
 
@@ -33,11 +29,9 @@ class ShimJsLoader(JsLoader):
         self._loading[script_url] = fut
         try:
             url = js.URL.new(script_url, js.window.location.href).href
-            if any(script_url.endswith(u) for u in SKIPPED_SCRIPT_URLS):
-                self.skipped.append(url)
-            elif script_url.endswith(".css"):
+            if script_url.endswith(".css"):
                 self.stylesheets.append(url)
-                self._host.addStylesheet(url)
+                self._vscode.addStylesheet(url)
             elif script_type == "module":
                 self.skipped.append(url)
             else:
@@ -55,10 +49,6 @@ class ShimJsLoader(JsLoader):
     def load_js_text(self, name, script_text):
         key = "text:" + name
         if key in self.loaded_url:
-            return
-        if name in SKIPPED_SCRIPT_TEXTS:
-            self.skipped.append(key)
-            self.loaded_url.add(key)
             return
         js.window.eval(script_text + f"\n//# sourceURL=pyri-text:{name}")
         self.loaded_url.add(key)

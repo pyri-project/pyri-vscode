@@ -1,12 +1,18 @@
-"""Replacement for pyri.webui_browser.golden_layout.PyriGoldenLayout, with the same API (add_panel, select_panel,
-get_panel_pyobj, get_panel_pyobj_wait, layout) and no Golden Layout.
+"""The VS Code layout: the Vue component that holds the panels instead of pyri.webui_browser.golden_layout's
+PyriGoldenLayout, with the same API (add_panel, select_panel, get_panel_pyobj, get_panel_pyobj_wait, layout) and no
+Golden Layout.
 
 Each panel renders in its own wrapper element (data-pyri-panel-id), which is the root a VS Code view mirrors. The host
 is told about each panel (pyriVSCodeHost.panelAdded / panelSelected) and decides where it goes."""
+
 import json
+from typing import TYPE_CHECKING
 from pyri.webui_browser.pyri_vue import PyriVue, VueComponent, vue_data, vue_prop, vue_register_component
 from pyri.webui_browser.util import to_js2
 import js
+
+if TYPE_CHECKING:
+    from pyri.webui_browser.golden_layout import PyriGoldenLayoutPanelConfig
 
 _template = """
 <div class="pyri-vscode-layout">
@@ -19,9 +25,8 @@ _template = """
 """
 
 
-# VueComponent is applied in install(): it needs Vue, which PyriWebUIBrowser.init_plugins() loads
+# VueComponent is applied in register_vue_components(): it needs Vue, which the plugins load
 class PyriVSCodeLayout(PyriVue):
-
     vue_template = _template
 
     component_info = vue_prop()
@@ -48,12 +53,16 @@ class PyriVSCodeLayout(PyriVue):
         self.panels.push(to_js2(panel_config._asdict()))
         await self.next_tick()
         await self.get_panel_pyobj_wait(panel_config.panel_id)
-        js.window.pyriVSCodeHost.panelAdded(json.dumps({
-            "panel_id": panel_config.panel_id,
-            "panel_title": panel_config.panel_title,
-            "component_type": panel_config.component_type,
-            "closeable": panel_config.closeable,
-        }))
+        js.window.pyriVSCodeHost.panelAdded(
+            json.dumps(
+                {
+                    "panel_id": panel_config.panel_id,
+                    "panel_title": panel_config.panel_title,
+                    "component_type": panel_config.component_type,
+                    "closeable": panel_config.closeable,
+                }
+            )
+        )
 
     async def select_panel(self, panel_id: str):
         js.window.pyriVSCodeHost.panelSelected(panel_id)
@@ -71,26 +80,22 @@ class PyriVSCodeLayout(PyriVue):
             i -= 1
 
     def get_panel_pyobj(self, panel_id):
-        return self.get_ref_pyobj('goldenlayout_vue_panel_component_' + panel_id, 0)
+        return self.get_ref_pyobj("goldenlayout_vue_panel_component_" + panel_id, 0)
 
     async def get_panel_pyobj_wait(self, panel_id, timeout=2.5):
-        panel_pyobj = await self.get_ref_pyobj_wait('goldenlayout_vue_panel_component_' + panel_id, index=0,
-                                                    timeout=timeout)
+        panel_pyobj = await self.get_ref_pyobj_wait(
+            "goldenlayout_vue_panel_component_" + panel_id, index=0, timeout=timeout
+        )
         if hasattr(panel_pyobj, "wait_core"):
             await panel_pyobj.wait_core(timeout)
         return panel_pyobj
 
     def get_panel_wrapper(self, panel_id):
-        return getattr(self.refs, 'goldenlayout_vue_panel_wrapper_' + panel_id)[0]
+        return getattr(self.refs, "goldenlayout_vue_panel_wrapper_" + panel_id)[0]
 
 
-def _register_vue_components():
-    vue_register_component("pyri-golden-layout", PyriVSCodeLayout)
-
-
-def install():
-    """Call after Vue is loaded (golden_layout.py creates its Vue component on import), before PyriWebUIBrowser.run()
-    imports golden_layout and calls golden_layout.register_vue_components()"""
-    from pyri.webui_browser import golden_layout
+def register_vue_components():
+    """Register the layout component and return its tag name (WebUIBrowserHost.register_layout_component)"""
     VueComponent(PyriVSCodeLayout)
-    golden_layout.register_vue_components = _register_vue_components
+    vue_register_component("pyri-vscode-layout", PyriVSCodeLayout)
+    return "pyri-vscode-layout"

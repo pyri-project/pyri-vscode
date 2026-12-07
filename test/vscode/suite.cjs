@@ -31,7 +31,7 @@ async function check(name, fn) {
 }
 
 async function run() {
-    const api = await vscode.extensions.getExtension("pyri-prototype.pyri-vscode").activate();
+    const api = await vscode.extensions.getExtension("pyri-project.pyri-vscode").activate();
     const { ext } = api;
     const output = [];
     let runtimeError = null;
@@ -74,9 +74,9 @@ async function run() {
         for (const id of ["welcome", "jog", "program_main_main", "devices"]) assert.ok(ids.includes(id), ids.join(","));
     });
 
-    // Open from the tree item's command, which goes through the WebUI's open path and the editor shim
+    // Open from the tree item's command, which goes through the WebUI's open path and the VS Code host
     let editor;
-    await check("open procedure in a text editor (editor shim)", async () => {
+    await check("open procedure in a text editor (VS Code host)", async () => {
         await vscode.commands.executeCommand("pyri.openProcedure", { name: "hello_vscode" });
         editor = await until(() => vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === api.procedureUri("hello_vscode").toString()),
                              10000, "editor for pyri:/procedures/hello_vscode.py");
@@ -211,7 +211,7 @@ async function run() {
         await ext.call("new_procedure", "vscode_blockly", "blockly");
         await ext.proceduresTree.refresh();
         const uri = api.procedureUri("vscode_blockly", "blockly");
-        // The tree item's command: through the WebUI's open path and the editor shim, to the custom editor
+        // The tree item's command: through the WebUI's open path and the VS Code host, to the custom editor
         await vscode.commands.executeCommand("pyri.openProcedure", { name: "vscode_blockly" });
         const ed = await until(() => ext.blocklyEditor.editors.get(uri.toString()), 15000, "Blockly editor opened");
         const loaded = await until(() => ed.state.loaded || (ed.state.errors.length && ed.state.errors), 20000, "Blockly loaded");
@@ -246,7 +246,7 @@ async function run() {
     });
     await check(`camera viewer (${ext.rt.cameraView} mode) shows the sim camera, and the frames update`, async () => {
         await ext.call("open_camera_viewer", "camera");
-        // Added after loading: the layout shim opens it as a tab
+        // Added after loading: the VS Code layout opens it as a tab
         const view = await until(() => ext.panels.get("camera_viewer_camera"), 15000, "camera viewer tab");
         await until(() => view.rendered, 20000, "camera viewer rendered");
         const probe = () => view.probeCamera();

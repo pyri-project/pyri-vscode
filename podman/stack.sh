@@ -1,24 +1,37 @@
 #!/bin/sh
-# Start (or stop) the PyRI stack for the prototype in a podman pod with no network access:
+# Start (or stop) the PyRI stack for the extension's tests in a podman pod with no network access:
 # the mini training sim, pyri-core with all services and pyri-webui-server on :8000, and the sim devices added.
 # Node containers then join the pod (podman/node.sh) and reach the services on localhost.
 #
-# Reuses pyri-integration-tests' browser image and its WebUI static data directory (run
-# pyri-integration-tests/podman/run_tests.sh --browser once to set them up).
+# Reuses pyri-integration-tests' browser image (with the simulator) and its WebUI static data directory: run
+# pyri-integration-tests/podman/run_tests.sh --browser once to set them up, and again after changing a browser package.
 #
 # Usage: [PUBLISH=1] podman/stack.sh start|stop|logs
-# Environment: PYRI_SRC_DIR (default /home/wasonj/pyri/software), PYRI_WEBUI_STATIC
+# Environment: PYRI_SRC_DIR (default: the parent of this repository, a workspace with the repositories of pyri.repos
+# in pyri-core), PYRI_WEBUI_STATIC
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-src="${PYRI_SRC_DIR:-/home/wasonj/pyri/software}"
+src="${PYRI_SRC_DIR:-$(dirname "$(dirname "$here")")}"
 static="${PYRI_WEBUI_STATIC:-/tmp/pyri-integration-tests-webui-static}"
 image="localhost/pyri-integration-tests:py3.14-browser"
 pod=pyri-vscode-stack
 out=/tmp/pyri-vscode-stack-logs
 
 PACKAGES="pyri-common pyri-variable-storage pyri-device-manager pyri-devices-states pyri-sandbox pyri-program-master
-pyri-robotics pyri-vision pyri-core robotraconteur-mini-training-sim pyri-webui-resources pyri-webui-server
-pyri-integration-tests"
+pyri-robotics pyri-vision pyri-core pyri-webui-resources pyri-webui-server pyri-integration-tests"
+
+# The folder of a package: in one of the multi-package repositories (pyri-core, pyri-robotics, pyri-vision), or a
+# repository of its own (pyri-integration-tests), as in pyri-integration-tests/podman/run_tests.sh
+package_dir() {
+    for d in "$src/pyri-core/$1" "$src/pyri-robotics/$1" "$src/pyri-vision/$1" "$src/$1"; do
+        if [ -f "$d/pyproject.toml" ]; then
+            echo "$d"
+            return
+        fi
+    done
+    echo "Package $1 not found in $src (expected the repositories of pyri.repos in pyri-core)" >&2
+    exit 1
+}
 
 case "${1:-start}" in
 stop)
@@ -42,7 +55,7 @@ else
 fi
 mkdir -p "$out"
 mounts=""
-for p in $PACKAGES; do mounts="$mounts -v $src/$p:/src/$p:ro,Z"; done
+for p in $PACKAGES; do mounts="$mounts -v $(package_dir "$p"):/src/$p:ro,Z"; done
 # shellcheck disable=SC2086
 podman run -d --name "$pod-stack" --pod "$pod" --shm-size=1g $mounts -v "$here/stack.py:/stack.py:ro,Z" \
     -v "$static:/static:ro,Z" -v "$out:/out:Z" -e PYRI_WEBUI_STATIC_DATA_DIR=/static -e PACKAGES="$PACKAGES" \

@@ -1,5 +1,5 @@
-// The shared PyRI runtime: one Pyodide + jsdom window running the unchanged PyRI WebUI (pyri.webui_browser and its
-// plugins) with the shims in python/pyri_vscode_shims. Runs in the VS Code extension host (or plain Node for tests).
+// The shared PyRI runtime: one Pyodide + jsdom window running the PyRI WebUI (pyri.webui_browser and its
+// plugins) with the VS Code host in python/pyri_vscode_host. Runs in the VS Code extension host (or plain Node for tests).
 //
 // It does the job of pyri-webui-server's index.html + webui_bootstrap.js: get /config and the wheels from the PyRI
 // WebUI server, then start PyriWebUIBrowser.
@@ -93,7 +93,7 @@ export class PyriRuntime extends EventEmitter {
         py.FS.mkdirTree("/pyri_vscode");
         py.mountNodeFS("/pyri_vscode", path.join(here, "python"));
         py.runPython("import sys; sys.path.insert(0, '/pyri_vscode')");
-        this.bootstrap = py.pyimport("pyri_vscode_shims.bootstrap");
+        this.bootstrap = py.pyimport("pyri_vscode_host.bootstrap");
         this.bootstrap.start(JSON.stringify(this.config));
         lap("PyriWebUIBrowser started");
     }

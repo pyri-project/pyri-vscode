@@ -1,6 +1,7 @@
-"""Start the PyRI stack for the prototype (in the pod's stack container): the mini training sim (headless), pyri-core
+"""Start the PyRI stack for the tests (in the pod's stack container): the mini training sim (headless), pyri-core
 (all services + pyri-webui-server on :8000), and the sim robot, gripper and camera added as robot, tool and camera.
 Prints STACK READY, then runs until stopped. Reuses pyri-integration-tests' helpers (mounted at /work)."""
+
 import os
 import shutil
 import signal
@@ -41,23 +42,35 @@ sim = start([shutil.which("robotraconteur-mini-training-sim"), "--headless"], "m
 util.wait_connect(util.SIM_ROBOT_URL, timeout=60, process=sim)
 core = start([shutil.which("pyri-core"), "--db-file=/tmp/pyri.db"], "pyri_core.txt")
 device_manager = util.wait_connect(util.DEVICE_MANAGER_URL, timeout=60, process=core)
-util.wait_for(lambda: util.DEFAULT_DEVICES <= {d.local_device_name for d in device_manager.getf_active_devices()},
-              timeout=90, message="the default devices were not added")
+util.wait_for(
+    lambda: util.DEFAULT_DEVICES <= {d.local_device_name for d in device_manager.getf_active_devices()},
+    timeout=90,
+    message="the default devices were not added",
+)
 
 detected = util.wait_for(
     lambda: (lambda n: n if set(util.SIM_DEVICES.values()) <= set(n) else None)(
-        {str(d.device.name): d.device for d in device_manager.getf_detected_devices()}),
-    timeout=60, message="the simulator devices were not detected")
+        {str(d.device.name): d.device for d in device_manager.getf_detected_devices()}
+    ),
+    timeout=60,
+    message="the simulator devices were not detected",
+)
 for local_name, device_name in util.SIM_DEVICES.items():
     device_manager.add_device(detected[device_name], local_name, [])
 devices_states = util.connect(util.DEVICES_STATES_URL)
-util.wait_for(lambda: all(n in s and s[n].connected and s[n].ready for s in
-                          [devices_states.devices_states.PeekInValue()[0].devices_states] for n in util.SIM_DEVICES),
-              timeout=60, message="the simulator devices are not ready")
+util.wait_for(
+    lambda: all(
+        n in s and s[n].connected and s[n].ready
+        for s in [devices_states.devices_states.PeekInValue()[0].devices_states]
+        for n in util.SIM_DEVICES
+    ),
+    timeout=60,
+    message="the simulator devices are not ready",
+)
 
 # A procedure and a global to look at
 var_storage = util.connect(util.VARIABLE_STORAGE_URL)
-util.add_procedure(var_storage, "hello_vscode", "def hello_vscode():\n    print(\"Hello from PyRI\")\n", "pyri")
+util.add_procedure(var_storage, "hello_vscode", 'def hello_vscode():\n    print("Hello from PyRI")\n', "pyri")
 util.add_global(var_storage, "greeting", "string", "hello")
 print("STACK READY", flush=True)
 

@@ -1,7 +1,7 @@
-// The camera viewers' image view in the shared runtime. The vision plugin (camera_viewer_component.py) loads PixiJS
-// and its pyri_image_view.js, then calls PyriImageView.create(container) -> {showImage(bytes), destroy()}. PixiJS
-// needs WebGL, which jsdom doesn't have, so the loader shim skips both scripts and this stand-in takes their place,
-// with the same API. Two modes (setting pyri.cameraView):
+// The camera viewers' image view in the shared runtime. The vision plugin (camera_viewer_component.py) calls
+// PyriImageView.create(container) -> {showImage(bytes), destroy()}; in a browser it loads PixiJS and its
+// pyri_image_view.js for it. PixiJS needs WebGL, which jsdom doesn't have, so this provides window.PyriImageView, with
+// the same API, before the WebUI starts: the vision plugin then doesn't load PixiJS. Two modes (setting pyri.cameraView):
 //
 // - "mjpeg": create() adds an <img> streaming from a local MJPEG server (runtime/mjpeg_server.mjs); showImage()
 //   publishes the frame to the stream. The DOM mirror carries the <img> to the webview.
