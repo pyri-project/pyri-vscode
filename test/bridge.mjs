@@ -9,7 +9,7 @@ const errors = [];
 rt.on("console", (level, text) => { if (level === "error") errors.push(text); });
 await rt.start();
 await rt.waitLoaded();
-const b = rt.pyodide.pyimport("pyri_vscode_shims.bridge");
+const b = rt.pyodide.pyimport("pyri_vscode_host.bridge");
 const call = async (fn, ...args) => { const r = await b[fn](...args); return r === undefined ? r : JSON.parse(r); };
 const check = (name) => console.log(`ok: ${name}`);
 

@@ -7,7 +7,7 @@ import { PyriRuntime } from "../runtime/pyri_runtime.mjs";
 const rt = new PyriRuntime(process.argv[2] ?? "http://localhost:8000/", { cameraView: "mjpeg" });
 await rt.start();
 await rt.waitLoaded();
-const b = rt.pyodide.pyimport("pyri_vscode_shims.bridge");
+const b = rt.pyodide.pyimport("pyri_vscode_host.bridge");
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 await b.open_camera_viewer("camera");

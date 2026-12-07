@@ -8,7 +8,7 @@ out="${OUT:-/tmp/pyri-vscode-mirror-test}"
 mkdir -p "$out"
 podman rm -f pyri-vscode-mirror >/dev/null 2>&1 || true
 podman run -d --name pyri-vscode-mirror --pod pyri-vscode-stack -v "$repo:/w:Z" -w /w \
-    docker.io/library/node:22-bookworm-slim node --import ./spike/catch.mjs test/mirror_server.mjs >/dev/null
+    docker.io/library/node:22-bookworm-slim node --import ./test/catch.mjs test/mirror_server.mjs >/dev/null
 trap 'podman logs pyri-vscode-mirror > "$out/mirror_server.txt" 2>&1; podman rm -f pyri-vscode-mirror >/dev/null' EXIT
 i=0
 until podman logs pyri-vscode-mirror 2>&1 | grep -q "MIRROR SERVER READY"; do

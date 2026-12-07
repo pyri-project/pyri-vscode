@@ -1,0 +1,45 @@
+"""The PyRI WebUI shown in VS Code: a subclass of PyriWebUIBrowser that overrides the parts VS Code shows differently
+(see the overridable methods of pyri.webui_browser.PyriWebUIBrowser)."""
+
+import js
+from pyri.webui_browser import PyriWebUIBrowser
+
+from .js_loader import VSCodeJsLoader
+
+
+class VSCodeWebUIBrowser(PyriWebUIBrowser):
+    def __init__(self, loop, config, vscode):
+        # window.pyriVSCodeHost: the extension's callbacks. Set before super().__init__(), which calls
+        # create_js_loader().
+        self._vscode = vscode
+        super().__init__(loop, config)
+
+    def create_js_loader(self):
+        return VSCodeJsLoader(self._vscode)
+
+    def install_page_guards(self):
+        # There's no page for the user to leave
+        pass
+
+    def register_layout_component(self):
+        # Each panel in its own VS Code tab instead of Golden Layout (layout.py)
+        from .layout import register_vue_components
+
+        return register_vue_components()
+
+    async def hide_loading_screen(self):
+        # No loading screen: tell the extension (the status bar shows the connection)
+        self._vscode.loaded()
+
+    def show_error(self, title, details, message=None):
+        self._vscode.showError(title, details, message)
+
+    async def open_procedure(self, procedure_name, procedure_type):
+        # PyRI (Python) procedures open in a text editor (pyri:/procedures/<name>.py), Blockly procedures in the
+        # extension's Blockly editor (pyri:/procedures/<name>.blockly)
+        self._vscode.openProcedure(procedure_name, procedure_type)
+        return True
+
+
+def create(loop, config):
+    return VSCodeWebUIBrowser(loop, config, js.window.pyriVSCodeHost)

@@ -1,5 +1,6 @@
 """Step 4 check: the mirrored Jog and Devices panels in a real browser (Chromium via Playwright), against the shared
 runtime in test/mirror_server.mjs. Run in the stack's pod (podman/run_mirror_test.sh)."""
+
 import re
 import time
 

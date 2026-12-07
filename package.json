@@ -2,14 +2,14 @@
   "name": "pyri-vscode",
   "private": true,
   "type": "module",
-  "description": "Prototype: PyRI in VS Code with one shared Pyodide runtime and server-side DOM rendering",
+  "description": "The PyRI WebUI in VS Code: procedures in VS Code editors, native trees, and the PyRI panels in tabs, with one shared Pyodide runtime",
   "dependencies": {
     "jsdom": "^26.1.0",
     "pyodide": "314.0.8",
     "ws": "^8.18.0"
   },
   "displayName": "PyRI",
-  "publisher": "pyri-prototype",
+  "publisher": "pyri-project",
   "version": "0.0.1",
   "engines": {
     "vscode": "^1.90.0"

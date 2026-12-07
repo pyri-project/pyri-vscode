@@ -1,4 +1,4 @@
-// PyRI in VS Code (prototype). One shared runtime (runtime/pyri_runtime.mjs: Pyodide + jsdom running the unchanged
+// PyRI for VS Code. One shared runtime (runtime/pyri_runtime.mjs: Pyodide + jsdom running the
 // PyRI WebUI) in the extension host, shown through:
 // - native views: Procedures, Globals, Devices and Panels trees, status bar, "PyRI" Output channel;
 // - normal editors: pyri:/procedures/<name>.py and pyri:/globals/<name>.json (FileSystemProvider);
@@ -61,7 +61,7 @@ class PyriExtension {
                 else this.log.info(text);
             });
             rt.on("loadError", (e) => {
-                this.log.error(`${e.title}\n${e.details}`);
+                this.log.error(`${e.title}\n${e.message ? e.message + "\n" : ""}${e.details}`);
                 this._setStatus("$(error) PyRI", e.title, true);
                 vscode.window.showErrorMessage(`PyRI: ${e.title}`, "Show Log").then(a => a && this.log.show());
             });
@@ -75,7 +75,7 @@ class PyriExtension {
             rt.on("panelSelected", (id) => { if (this.loaded || !NATIVE_PANELS.has(id)) this.showPanel(id); });
             await rt.start();
             await rt.waitLoaded();
-            this.bridge = rt.pyodide.pyimport("pyri_vscode_shims.bridge");
+            this.bridge = rt.pyodide.pyimport("pyri_vscode_host.bridge");
             await this.bridge.hook_output();
             this.css = await inlineStylesheets(rt.stylesheets);
             this.loaded = true;
