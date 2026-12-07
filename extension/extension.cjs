@@ -61,7 +61,7 @@ class PyriExtension {
                 else this.log.info(text);
             });
             rt.on("loadError", (e) => {
-                this.log.error(`${e.title}\n${e.details}`);
+                this.log.error(`${e.title}\n${e.message ? e.message + "\n" : ""}${e.details}`);
                 this._setStatus("$(error) PyRI", e.title, true);
                 vscode.window.showErrorMessage(`PyRI: ${e.title}`, "Show Log").then(a => a && this.log.show());
             });

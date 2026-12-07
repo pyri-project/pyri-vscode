@@ -1,11 +1,11 @@
-"""Start the PyRI WebUI with the VS Code host. Used from runtime/pyri_runtime.mjs."""
+"""Start the PyRI WebUI for VS Code (webui_browser.VSCodeWebUIBrowser). Used from runtime/pyri_runtime.mjs."""
 
 import asyncio
 import json
 
 from RobotRaconteur.Client import RR, RRN
 
-from .host import create_host
+from . import webui_browser
 
 core = None
 
@@ -15,13 +15,11 @@ def start(config_json):
     RRN.SetLogLevelFromString("WARNING")
     RR.SetPythonTracebackPrintExc(True)
 
-    from pyri.webui_browser import PyriWebUIBrowser
-
-    core = PyriWebUIBrowser(asyncio.get_event_loop(), json.loads(config_json), host=create_host())
-    # run() shows its own errors with pyriShowLoadError (provided by the extension)
+    core = webui_browser.create(asyncio.get_event_loop(), json.loads(config_json))
+    # run() shows its errors with show_error, which tells the extension
     core.create_task(core.run())
     return core
 
 
 def is_loaded():
-    return core is not None and core._loaded
+    return core is not None and core.loaded

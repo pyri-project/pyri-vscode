@@ -19,8 +19,9 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PyRI</titl
 </body></html>`;
 
 /**
- * Events: "stylesheet" (url), "panelAdded" (info), "panelSelected" (panel_id), "loadError" ({title, details}),
- * "console" (level, text), "output" ([[line, cssClass]...]), "openProcedure" (name, kind).
+ * Events: "stylesheet" (url), "panelAdded" (info), "panelSelected" (panel_id), "loaded",
+ * "loadError" ({title, details, message}), "console" (level, text), "output" ([[line, cssClass]...]),
+ * "openProcedure" (name, kind).
  */
 export class PyriRuntime extends EventEmitter {
     /**
@@ -62,7 +63,7 @@ export class PyriRuntime extends EventEmitter {
         this._installViewport(win);
         // jsdom has no fetch: use Node's, with URLs relative to the page
         win.fetch = (input, init) => fetch(typeof input === "string" ? new URL(input, this.serverUrl) : input, init);
-        win.pyriShowLoadError = (title, details) => this.emit("loadError", { title, details: String(details ?? "") });
+        // The callbacks of the Python side (python/pyri_vscode_host)
         win.pyriVSCodeHost = {
             addStylesheet: (url) => { this.stylesheets.push(url); this.emit("stylesheet", url); },
             panelAdded: (json) => { const info = JSON.parse(json); this.panels.set(info.panel_id, info);
@@ -70,6 +71,10 @@ export class PyriRuntime extends EventEmitter {
             panelSelected: (panelId) => this.emit("panelSelected", panelId),
             output: (json) => this.emit("output", JSON.parse(json)),
             openProcedure: (name, kind) => this.emit("openProcedure", name, kind ?? "pyri"),
+            // VSCodeWebUIBrowser.hide_loading_screen and show_error
+            loaded: () => { this.loaded = true; this.emit("loaded"); },
+            showError: (title, details, message) => this.emit("loadError", {
+                title, details: String(details ?? ""), message: message ?? null }),
         };
         if (this.cameraView === "mjpeg") this.mjpeg = await new MjpegServer().start();
         installImageView(this, this.cameraView);
@@ -120,21 +125,22 @@ import importlib.resources, importlib.util
         this.mjpeg?.close();
     }
 
-    /** Resolves when PyriWebUIBrowser.run() has finished loading (it hides the loading screen) */
-    async waitLoaded(timeoutMs = 120000) {
-        const t_end = Date.now() + timeoutMs;
-        let error = null;
-        const onError = (e) => { error = e; };
-        this.on("loadError", onError);
-        try {
-            while (!this.bootstrap.is_loaded()) {
-                if (error) throw new Error(`${error.title}\n${error.details}`);
-                if (Date.now() > t_end) throw new Error("Timed out waiting for the PyRI WebUI to load");
-                await new Promise(r => setTimeout(r, 100));
-            }
-        } finally {
-            this.off("loadError", onError);
-        }
+    /** Resolves when PyriWebUIBrowser.run() has finished loading (VSCodeWebUIBrowser.hide_loading_screen) */
+    waitLoaded(timeoutMs = 120000) {
+        if (this.loaded) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            const done = (error) => {
+                clearTimeout(timer);
+                this.off("loaded", onLoaded);
+                this.off("loadError", onError);
+                if (error) reject(error); else resolve();
+            };
+            const onLoaded = () => done();
+            const onError = (e) => done(new Error(`${e.title}\n${e.details}`));
+            const timer = setTimeout(() => done(new Error("Timed out waiting for the PyRI WebUI to load")), timeoutMs);
+            this.on("loaded", onLoaded);
+            this.on("loadError", onError);
+        });
     }
 
     // jsdom does no layout: every size is 0. Components that measure (bootstrap-table picks its mobile card view

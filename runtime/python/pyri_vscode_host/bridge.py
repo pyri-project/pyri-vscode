@@ -19,8 +19,13 @@ def _core():
     return bootstrap.core
 
 
-def _client(name):
-    return _core().device_manager.get_device_subscription(name).GetDefaultClient()
+async def _client(name, timeout=10.0):
+    """The client of a core service. Right after loading, the connection may still be starting: wait for it."""
+    sub = _core().device_manager.get_device_subscription(name)
+    res, client = sub.TryGetDefaultClient()
+    if res:
+        return client
+    return await sub.AsyncGetDefaultClient(None, timeout)
 
 
 def _var_consts(var_storage):
@@ -39,7 +44,7 @@ def _plain(v):
 
 
 async def list_procedures():
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     ret = []
     for name in await db.async_filter_variables("procedure", "", ["blockly", "pyri"], None):
         tags = list(await db.async_getf_variable_tags("procedure", name, None))
@@ -50,17 +55,19 @@ async def list_procedures():
 
 
 async def get_procedure(name):
-    v = await _client("variable_storage").async_getf_variable_value("procedure", name, None)
+    v = await (await _client("variable_storage")).async_getf_variable_value("procedure", name, None)
     return json.dumps(v.data)
 
 
 async def set_procedure(name, src):
-    await _client("variable_storage").async_setf_variable_value("procedure", name, RR.VarValue(src, "string"), None)
+    await (await _client("variable_storage")).async_setf_variable_value(
+        "procedure", name, RR.VarValue(src, "string"), None
+    )
 
 
 async def new_procedure(name, kind):
     """kind: "pyri" or "blockly". Same variable as procedure_list_component's new_pyri_procedure/new_blockly_procedure"""
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     persistence, protection = _var_consts(db)
     if kind == "blockly":
         from pyri.webui_browser.components.procedure_util import new_blockly_procedure
@@ -86,7 +93,7 @@ async def new_procedure(name, kind):
 
 
 async def copy_procedure(name, copy_name):
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     persistence, protection = _var_consts(db)
     value = await db.async_getf_variable_value("procedure", name, None)
     tags = await db.async_getf_variable_tags("procedure", name, None)
@@ -109,13 +116,13 @@ async def copy_procedure(name, copy_name):
 
 
 async def delete_procedure(name):
-    await _client("variable_storage").async_delete_variable("procedure", name, None)
+    await (await _client("variable_storage")).async_delete_variable("procedure", name, None)
 
 
 async def run_procedure(name):
     """Run a procedure in the sandbox, as procedure_util.run_procedure does, and return what it printed"""
     try:
-        gen = await _client("sandbox").async_execute_procedure(name, [], None)
+        gen = await (await _client("sandbox")).async_execute_procedure(name, [], None)
         res = await gen.AsyncNext(None, None)
         await gen.AsyncClose(None)
         return json.dumps({"ok": True, "printed": list(res.printed)})
@@ -133,7 +140,7 @@ def stop_all():
 async def open_procedure_panel(name):
     """Open a procedure the way the Procedures panel does: PyRI procedures go to a VS Code editor (VS Code host),
     Blockly procedures to the extension's Blockly editor"""
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     tags = list(await db.async_getf_variable_tags("procedure", name, None))
     core = _core()
     if "blockly" in tags:
@@ -170,7 +177,7 @@ def panel_closeable(panel_id):
 
 
 async def list_globals():
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     ret = []
     for name in await db.async_filter_variables("globals", "", [], None):
         info = await db.async_getf_variable_info("globals", name, None)
@@ -184,7 +191,7 @@ async def list_globals():
 
 
 async def get_global(name):
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     info = await db.async_getf_variable_info("globals", name, None)
     value = _plain((await db.async_getf_variable_value("globals", name, None)).data)
     return json.dumps({"name": name, "datatype": info.datatype, "value": value})
@@ -209,7 +216,7 @@ async def set_global(name, value_json):
     creates); other types are read-only here."""
     import numpy as np
 
-    db = _client("variable_storage")
+    db = await _client("variable_storage")
     datatype = (await db.async_getf_variable_info("globals", name, None)).datatype
     value = json.loads(value_json)
     base = datatype.removesuffix("[]")

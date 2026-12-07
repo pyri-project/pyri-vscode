@@ -35,16 +35,19 @@ Settings: `pyri.serverUrl` (default `http://localhost:8000/`, a pyri-webui-serve
 
 - **One shared runtime** (`runtime/pyri_runtime.mjs`): Pyodide, plus Vue 2, BootstrapVue and bootstrap-table running
   in a jsdom window, in the extension host. It does the job of pyri-webui-server's page and `webui_bootstrap.js`:
-  it gets `/config` and the browser wheels from the server and starts `PyriWebUIBrowser`. Every tab and native view
-  uses this one runtime and its Robot Raconteur connections.
-- **The VS Code host** (`runtime/python/pyri_vscode_host/`): `PyriWebUIBrowser` is started with
-  `host=VSCodeHost(...)`, a `pyri.webui_browser.host.WebUIBrowserHost` (in pyri-core's pyri-webui-browser). It
-  supplies:
-  - a JavaScript loader for jsdom (`js_loader.py`): scripts are fetched and run with `window.eval`, stylesheets are
-    collected for the tabs, and Golden Layout's ES module is skipped
-  - the layout (`layout.py`): a Vue component with Golden Layout's API that puts each panel in its own element, and
-    tells the extension about panels added and selected
-  - procedure editors: `open_procedure` opens VS Code's editors instead of the WebUI's editor panels
+  it gets `/config` and the browser wheels from the server and starts the WebUI. Every tab and native view uses this
+  one runtime and its Robot Raconteur connections.
+- **The WebUI for VS Code** (`runtime/python/pyri_vscode_host/webui_browser.py`): `VSCodeWebUIBrowser`, a subclass
+  of `pyri.webui_browser.PyriWebUIBrowser` (in pyri-core's pyri-webui-browser) that overrides only its overridable
+  methods:
+  - `create_js_loader`: a JavaScript loader for jsdom (`js_loader.py`): scripts are fetched and run with
+    `window.eval`, stylesheets are collected for the tabs, and Golden Layout's ES module is skipped
+  - `register_layout_component`: the layout (`layout.py`), a Vue component with Golden Layout's API that puts each
+    panel in its own element, and tells the extension about panels added and selected
+  - `open_procedure`: procedures open in VS Code's editors instead of the WebUI's editor panels
+  - `hide_loading_screen`, `show_error` and `install_page_guards`: no loading screen, errors go to VS Code (Output
+    channel, notification and status bar), and there's no page to leave
+
   The runtime also provides `window.PyriImageView` (`runtime/image_view.mjs`), so the vision plugin's camera viewer
   doesn't load PixiJS (there's no WebGL in jsdom).
 - **Server-side DOM rendering** (`runtime/dom_mirror.mjs`, `media/mirror_client.js`): a webview tab mirrors one
