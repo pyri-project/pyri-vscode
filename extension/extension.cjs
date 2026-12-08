@@ -346,7 +346,12 @@ window.addEventListener("message", (e) => {
         // Test hook: what the tab's overlay shows
         const o = document.getElementById("overlay");
         return vscode.postMessage({ type: "probe", nodes: o.getElementsByTagName("*").length,
-            modals: [...o.querySelectorAll(".modal-title")].map(t => t.textContent.trim()) });
+            modals: [...o.querySelectorAll(".modal-title")].map(t => t.textContent.trim()),
+            dialogs: [...o.querySelectorAll(".pyri-dialog-backdrop")].map(b => {
+                const d = b.querySelector(".pyri-dialog"), r = d?.getBoundingClientRect();
+                return { position: getComputedStyle(b).position, text: d?.textContent.trim().slice(0, 60) ?? "",
+                         top: r?.top, bottom: r?.bottom, height: window.innerHeight };
+            }) });
     }
     if (e.data.probe === "camera") {
         // Test hook: what the camera views show

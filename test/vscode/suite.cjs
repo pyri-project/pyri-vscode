@@ -254,6 +254,21 @@ async function run() {
         await until(async () => !(await devices.probeOverlay()).modals.includes("Add Device"), 15000, "dialog closed");
         await vscode.commands.executeCommand("workbench.action.joinAllGroups");
     });
+    await check("an in-page dialog (pyri.webui_browser.dialogs) shows as an overlay over the tab", async () => {
+        const devices = await ext.showPanel("devices");
+        await until(() => devices.rendered, 15000, "Devices rendered");
+        assert.ok((await devices.testInput("New Configuration...", ["click"])).ok, "no New Configuration... item");
+        const shown = await until(async () => {
+            const o = await devices.probeOverlay();
+            return o.dialogs.some(d => d.text.startsWith("New configuration")) && o;
+        }, 15000, "New configuration dialog in the Devices tab");
+        const d = shown.dialogs[0];
+        assert.equal(d.position, "fixed", `the dialog is not an overlay: ${JSON.stringify(shown)}`);
+        assert.ok(d.top >= 0 && d.bottom <= d.height, `the dialog is not in the view: ${JSON.stringify(d)}`);
+        screenshot("08_dialog_overlay");
+        assert.ok((await devices.testInput("Cancel", ["click"])).ok, "no Cancel button");
+        await until(async () => (await devices.probeOverlay()).dialogs.length === 0, 15000, "dialog closed");
+    });
     await check("Blockly procedure: edit in the Blockly editor, save, run", async () => {
         await ext.call("new_procedure", "vscode_blockly", "blockly");
         await ext.proceduresTree.refresh();
