@@ -12,6 +12,7 @@ from RobotRaconteur.Client import RRN, RR
 from pyri.util.robotraconteur import robotraconteur_data_to_plain
 
 from . import bootstrap
+from pyri.util.variable_storage import new_variable_definition
 
 
 def _core():
@@ -76,18 +77,18 @@ async def new_procedure(name, kind):
         src = json.dumps(new_blockly_procedure(name, ""))
     else:
         src = f"def {name}():\n    pass\n"
-    await db.async_add_variable2(
-        "procedure",
-        name,
-        "string",
-        RR.VarValue(src, "string"),
-        [kind],
-        {},
-        persistence["const"],
-        None,
-        protection["read_write"],
-        [],
-        "User defined procedure",
+    await db.async_add_variable3(
+        new_variable_definition(
+            RRN,
+            db,
+            "procedure",
+            name,
+            "string",
+            RR.VarValue(src, "string"),
+            [kind],
+            persistence=persistence["const"],
+            doc="User defined procedure",
+        ),
         False,
         None,
     )
@@ -99,18 +100,10 @@ async def copy_procedure(name, copy_name):
     value = await db.async_getf_variable_value("procedure", name, None)
     tags = await db.async_getf_variable_tags("procedure", name, None)
     doc = await db.async_getf_variable_doc("procedure", name, None)
-    await db.async_add_variable2(
-        "procedure",
-        copy_name,
-        "string",
-        value,
-        tags,
-        {},
-        persistence["const"],
-        None,
-        protection["read_write"],
-        [],
-        doc,
+    await db.async_add_variable3(
+        new_variable_definition(
+            RRN, db, "procedure", copy_name, "string", value, tags, persistence=persistence["const"], doc=doc
+        ),
         False,
         None,
     )
