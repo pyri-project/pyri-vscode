@@ -321,6 +321,14 @@ async function run() {
         screenshot(`06_camera_${ext.rt.cameraView}`);
         view.panel.dispose();
     });
+    // Last: changing the configuration deactivates the sim devices (they are in "default")
+    await check("configuration in the status bar, and changing it", async () => {
+        await until(() => ext.configStatus.text.includes("default"), 10000, "default in the status bar");
+        await vscode.commands.executeCommand("pyri.selectConfiguration", "vscode_other");
+        await until(() => ext.configStatus.text.includes("vscode_other"), 10000, "vscode_other in the status bar");
+        await vscode.commands.executeCommand("pyri.selectConfiguration", "default");
+        await until(() => ext.configStatus.text.includes("default"), 10000, "back to default");
+    });
     await check("no runtime load error", async () => assert.equal(runtimeError, null, JSON.stringify(runtimeError)));
 
     console.log("\n" + results.join("\n"));

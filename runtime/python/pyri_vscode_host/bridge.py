@@ -336,6 +336,7 @@ async def watch_variable_changes():
                         "name": c.name,
                         "tags": list(c.tags or []),
                         "updated_on": _time_ms(c.updated_on),
+                        "configuration": getattr(c, "configuration", "") or "",
                     }
                     for c in res.changes
                 ]
@@ -353,6 +354,24 @@ async def watch_variable_changes():
                     await gen.AsyncClose(None)
                 except Exception:
                     pass
+
+
+# --- Configurations (PLAN_0.5.md, section 4)
+
+
+async def configurations():
+    """{"current": name, "configurations": [{name, doc, is_current}]}"""
+    db = await _client("variable_storage")
+    configs = [
+        {"name": c.name, "doc": c.doc, "is_current": bool(c.is_current)}
+        for c in await db.async_getf_configurations(None)
+    ]
+    return json.dumps({"current": next((c["name"] for c in configs if c["is_current"]), ""), "configurations": configs})
+
+
+async def set_current_configuration(name):
+    """Change the current configuration. The variable storage refuses while a program runs"""
+    await (await _client("variable_storage")).async_setf_current_configuration(name, None)
 
 
 # --- Devices

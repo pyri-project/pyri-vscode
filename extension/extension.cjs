@@ -22,6 +22,8 @@ class PyriExtension {
         this.log = vscode.window.createOutputChannel("PyRI Runtime", { log: true });
         this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
         this.stopStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+        // The current configuration (such as real or sim): click to change it
+        this.configStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 98);
         this.panels = new Map(); // panel_id -> PanelView
         // The tab that shows the overlays (dialogs and modals PyRI adds to <body>): the tab last interacted with
         this.overlayOwner = null;
@@ -30,7 +32,7 @@ class PyriExtension {
         // True when the variable storage sends change notifications: the procedures and globals trees then
         // refresh on changes instead of polling
         this.changeNotifications = false;
-        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus);
+        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus, this.configStatus);
         this.ready = this._start();
     }
 
@@ -93,6 +95,8 @@ class PyriExtension {
             this.stopStatus.command = "pyri.stopAll";
             this.stopStatus.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
             this.stopStatus.show();
+            this.configStatus.command = "pyri.selectConfiguration";
+            this.updateConfigurationStatus();
             this.loadSandboxFunctions().catch(e => this.log.warn(`Sandbox functions: ${e.message}`));
             return this;
         } catch (e) {
@@ -118,8 +122,10 @@ class PyriExtension {
         if (msg.reset) {
             this.fs.fireChangedAllOpen();
         }
+        if (msg.reset || msg.changes.some(c => c.type === "configuration")) this.updateConfigurationStatus();
         const events = [];
         for (const c of msg.changes) {
+            if (c.type === "configuration") continue;
             const uri = c.device === "procedure"
                 ? procedureUri(c.name, c.tags.includes("procedure:blockly") ? "blockly" : "pyri") : globalUri(c.name);
             const type = c.type === "added" ? vscode.FileChangeType.Created
@@ -129,6 +135,20 @@ class PyriExtension {
         if (events.length) this.fs.emitter.fire(events);
         if (msg.reset || msg.changes.some(c => c.device === "procedure")) this.proceduresTree?.refresh(true);
         if (msg.reset || msg.changes.some(c => c.device === "globals")) this.globalsTree?.refresh(true);
+    }
+
+    async updateConfigurationStatus() {
+        try {
+            const { current, configurations } = await this.call("configurations");
+            this.configuration = current;
+            this.configStatus.text = `$(settings) ${current}`;
+            this.configStatus.tooltip = `PyRI configuration: ${current}` +
+                (configurations.length > 1 ? ` (of ${configurations.map(c => c.name).join(", ")})` : "") +
+                "\nPer-configuration variables, such as devices, have a value for each configuration. Click to change.";
+            this.configStatus.show();
+        } catch (e) {
+            this.log.warn(`Reading the configurations failed: ${e.message}`);
+        }
     }
 
     // --- Panels (webview tabs mirroring the PyRI panels)
@@ -709,6 +729,18 @@ function registerCommands(ext, context) {
         }
     }));
     cmd("pyri.showRuntimeLog", () => ext.log.show());
+    cmd("pyri.selectConfiguration", async (name) => {
+        if (typeof name !== "string") {
+            const { configurations } = await ext.call("configurations");
+            const pick = await vscode.window.showQuickPick(configurations.map(c => ({
+                label: c.name, description: c.is_current ? "current" : "", detail: c.doc || undefined,
+            })), { placeHolder: "PyRI configuration" });
+            if (!pick) return;
+            name = pick.label;
+        }
+        await ext.call("set_current_configuration", name);
+        await ext.updateConfigurationStatus();
+    });
     // Quiet globals and bundles (display:quiet, display:quiet_bundle) are hidden until shown, as in the WebUI
     cmd("pyri.toggleShowQuiet", async () => {
         ext.showQuiet = !ext.showQuiet;

@@ -126,6 +126,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "pyri.selectConfiguration",
+        "title": "Select Configuration...",
+        "category": "PyRI",
+        "icon": "$(settings)"
+      },
+      {
         "command": "pyri.toggleShowQuiet",
         "title": "Show Quiet Globals",
         "category": "PyRI",

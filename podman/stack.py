@@ -72,6 +72,9 @@ util.wait_for(
 var_storage = util.connect(util.VARIABLE_STORAGE_URL)
 util.add_procedure(var_storage, "hello_vscode", 'def hello_vscode():\n    print("Hello from PyRI")\n', "pyri")
 util.add_global(var_storage, "greeting", "string", "hello")
+# A second configuration, for the status bar's configuration selector
+if "vscode_other" not in [c.name for c in var_storage.getf_configurations()]:
+    var_storage.add_configuration("vscode_other", "integration test")
 # A bundle: a folder in the Globals tree. vscode_capture_state is quiet: it shows only in the folder, or with Show quiet
 util.add_global(var_storage, "vscode_capture", "string", "image", tags=["bundle:vscode_capture=1"])
 util.add_global(
