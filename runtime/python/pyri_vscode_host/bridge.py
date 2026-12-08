@@ -154,11 +154,11 @@ async def open_procedure_panel(name):
         await open_pyri_editor_panel(core, name)
 
 
-async def open_camera_viewer(camera_local_device_name):
+async def open_camera_viewer(camera_nickname):
     """As the Cameras panel's Open Preview does"""
     from pyri.vision_browser.components.camera_viewer_component import open_camera_viewer_panel
 
-    await open_camera_viewer_panel(_core(), camera_local_device_name)
+    await open_camera_viewer_panel(_core(), camera_nickname)
 
 
 async def show_panel(panel_id):
