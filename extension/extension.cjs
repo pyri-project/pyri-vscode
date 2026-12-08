@@ -26,6 +26,9 @@ class PyriExtension {
         // The tab that shows the overlays (dialogs and modals PyRI adds to <body>): the tab last interacted with
         this.overlayOwner = null;
         this.loaded = false;
+        // True when the variable storage sends change notifications: the procedures and globals trees then
+        // refresh on changes instead of polling
+        this.changeNotifications = false;
         context.subscriptions.push(this.output, this.log, this.status, this.stopStatus);
         this.ready = this._start();
     }
@@ -77,6 +80,10 @@ class PyriExtension {
             await rt.waitLoaded();
             this.bridge = rt.pyodide.pyimport("pyri_vscode_host.bridge");
             await this.bridge.hook_output();
+            // Follow changes to procedures and globals made anywhere (the WebUI, scripts, procedures, Claude Code)
+            rt.on("variableChanges", (msg) => this.onVariableChanges(msg));
+            Promise.resolve(this.bridge.watch_variable_changes())
+                .catch(e => this.log.warn(`Following variable changes stopped: ${e.message}`));
             this.css = await inlineStylesheets(rt.stylesheets);
             this.loaded = true;
             this._setStatus("$(plug) PyRI", `Connected to ${serverUrl}`);
@@ -98,6 +105,29 @@ class PyriExtension {
         await this.ready;
         const r = await this.bridge[fn](...args);
         return typeof r === "string" ? JSON.parse(r) : r;
+    }
+
+    /** A message from bridge.watch_variable_changes: update the trees and the open pyri: editors */
+    onVariableChanges(msg) {
+        if (msg.supported === false) {
+            this.log.info("The variable storage has no change notifications: polling for changes");
+            return;
+        }
+        this.changeNotifications = true;
+        if (msg.reset) {
+            this.fs.fireChangedAllOpen();
+        }
+        const events = [];
+        for (const c of msg.changes) {
+            const uri = c.device === "procedure"
+                ? procedureUri(c.name, c.tags.includes("blockly") ? "blockly" : "pyri") : globalUri(c.name);
+            const type = c.type === "added" ? vscode.FileChangeType.Created
+                : c.type === "deleted" ? vscode.FileChangeType.Deleted : vscode.FileChangeType.Changed;
+            events.push({ type, uri });
+        }
+        if (events.length) this.fs.emitter.fire(events);
+        if (msg.reset || msg.changes.some(c => c.device === "procedure")) this.proceduresTree?.refresh(true);
+        if (msg.reset || msg.changes.some(c => c.device === "globals")) this.globalsTree?.refresh(true);
     }
 
     // --- Panels (webview tabs mirroring the PyRI panels)
@@ -435,36 +465,53 @@ function parsePyriUri(uri) {
     return { kind: m[1], name: m[2], procedureKind: m[3] === "blockly" ? "blockly" : "pyri" };
 }
 
+// A file's mtime is its variable's updated_on, which the variable storage changes on every edit, from anywhere. So
+// VS Code reloads an open editor when its procedure or global changes (onDidChangeFile, from the variable
+// storage's change notifications), and refuses to save over a change it hasn't loaded.
 class PyriFileSystem {
     constructor(ext) {
         this.ext = ext;
         this.emitter = new vscode.EventEmitter();
         this.onDidChangeFile = this.emitter.event;
-        this.mtimes = new Map();
     }
 
     watch() { return new vscode.Disposable(() => {}); }
 
+    /** {text, mtime} */
     async _read(uri) {
         const p = parsePyriUri(uri);
         if (!p?.name) throw vscode.FileSystemError.FileNotFound(uri);
+        let v;
         try {
-            if (p.kind === "procedures") return await this.ext.call("get_procedure", p.name);
-            const g = await this.ext.call("get_global", p.name);
-            return JSON.stringify(g.value, null, 2) + "\n";
+            v = await this.ext.call("read_variable", p.kind === "procedures" ? "procedure" : "globals", p.name);
         } catch (e) {
             throw vscode.FileSystemError.FileNotFound(uri);
         }
+        const text = p.kind === "procedures" ? v.value : JSON.stringify(v.value, null, 2) + "\n";
+        return { text, mtime: v.updated_on };
     }
 
     async stat(uri) {
         const p = parsePyriUri(uri);
         if (!p) throw vscode.FileSystemError.FileNotFound(uri);
         if (!p.name) return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 };
-        const text = await this._read(uri);
-        const key = uri.toString();
-        if (!this.mtimes.has(key)) this.mtimes.set(key, Date.now());
-        return { type: vscode.FileType.File, ctime: 0, mtime: this.mtimes.get(key), size: Buffer.byteLength(text) };
+        const { text, mtime } = await this._read(uri);
+        return { type: vscode.FileType.File, ctime: 0, mtime, size: Buffer.byteLength(text) };
+    }
+
+    /** After a reset (or when the change follow restarts): every open pyri: file may have changed */
+    fireChangedAllOpen() {
+        const uris = new Map();
+        for (const doc of vscode.workspace.textDocuments) {
+            if (doc.uri.scheme === "pyri") uris.set(doc.uri.toString(), doc.uri);
+        }
+        for (const group of vscode.window.tabGroups.all) {
+            for (const tab of group.tabs) {
+                const uri = tab.input?.uri;
+                if (uri?.scheme === "pyri") uris.set(uri.toString(), uri);
+            }
+        }
+        if (uris.size) this.emitter.fire([...uris.values()].map(uri => ({ type: vscode.FileChangeType.Changed, uri })));
     }
 
     async readDirectory(uri) {
@@ -480,7 +527,7 @@ class PyriFileSystem {
         return (await this.ext.call("list_globals")).map(x => [`${x.name}.json`, vscode.FileType.File]);
     }
 
-    async readFile(uri) { return Buffer.from(await this._read(uri), "utf8"); }
+    async readFile(uri) { return Buffer.from((await this._read(uri)).text, "utf8"); }
 
     async writeFile(uri, content, options) {
         const p = parsePyriUri(uri);
@@ -501,10 +548,11 @@ class PyriFileSystem {
             }
             await this.ext.call("set_global", p.name, text);
         }
-        this.mtimes.set(uri.toString(), Date.now());
         this.emitter.fire([{ type: vscode.FileChangeType.Changed, uri }]);
-        this.ext.proceduresTree?.refresh();
-        this.ext.globalsTree?.refresh();
+        if (!this.ext.changeNotifications) {
+            this.ext.proceduresTree?.refresh();
+            this.ext.globalsTree?.refresh();
+        }
     }
 
     async delete(uri) {
@@ -521,24 +569,32 @@ class PyriFileSystem {
 // --- Trees
 
 class Tree {
-    constructor(ext, load, toItem, pollMs) {
+    /** followsChanges: the tree refreshes on variable changes (PyriExtension.onVariableChanges) and polls only when
+     * the variable storage has no change notifications */
+    constructor(ext, load, toItem, pollMs, followsChanges = false) {
         this.ext = ext;
         this.load = load;
         this.toItem = toItem;
         this.emitter = new vscode.EventEmitter();
         this.onDidChangeTreeData = this.emitter.event;
         this.last = null;
+        this.loads = 0;
         if (pollMs) {
-            const timer = setInterval(() => this.refresh(true), pollMs);
+            const timer = setInterval(() => {
+                if (!(followsChanges && ext.changeNotifications)) this.refresh(true);
+            }, pollMs);
             ext.context.subscriptions.push({ dispose: () => clearInterval(timer) });
         }
     }
 
-    /** quiet: only fire when the data changed (polling) */
+    /** quiet: only fire when the data changed (polling, change notifications) */
     async refresh(quiet = false) {
         if (!this.ext.loaded) return;
+        const load = ++this.loads;
         try {
             const data = await this.load();
+            // A later refresh started while this one loaded: its data is newer
+            if (load !== this.loads) return;
             const json = JSON.stringify(data);
             if (quiet && json === this.last) return;
             this.last = json;
@@ -577,7 +633,7 @@ function registerTrees(ext, context) {
         item.command = { command: "pyri.openProcedure", title: "Open", arguments: [p] };
         item.resourceUri = p.kind === "pyri" || p.kind === "blockly" ? procedureUri(p.name, p.kind) : undefined;
         return item;
-    }, 5000);
+    }, 5000, true);
     ext.globalsTree = new Tree(ext, () => ext.call("list_globals"), (g) => {
         const item = new vscode.TreeItem(g.name);
         const value = JSON.stringify(g.value);
@@ -587,7 +643,7 @@ function registerTrees(ext, context) {
         item.iconPath = new vscode.ThemeIcon("symbol-variable");
         item.command = { command: "pyri.editGlobal", title: "Edit Value", arguments: [g] };
         return item;
-    }, 5000);
+    }, 5000, true);
     ext.devicesTree = new Tree(ext, async () => (await ext.call("devices")).devices, (d) => {
         const item = new vscode.TreeItem(d.name);
         item.description = `${d.device} · ${d.status}`;
@@ -691,8 +747,8 @@ let extension;
 
 async function activate(context) {
     const ext = extension = new PyriExtension(context);
-    context.subscriptions.push(vscode.workspace.registerFileSystemProvider("pyri", new PyriFileSystem(ext),
-        { isCaseSensitive: true }));
+    ext.fs = new PyriFileSystem(ext);
+    context.subscriptions.push(vscode.workspace.registerFileSystemProvider("pyri", ext.fs, { isCaseSensitive: true }));
     ext.blocklyEditor = new BlocklyEditorProvider(ext, repo);
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(BLOCKLY_VIEW_TYPE, ext.blocklyEditor,
         { supportsMultipleEditorsPerDocument: false }));

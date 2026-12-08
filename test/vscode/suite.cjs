@@ -133,6 +133,38 @@ async function run() {
         assert.equal((await ext.call("get_global", "greeting")).value, "set from VS Code");
         await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     });
+    // Changes made elsewhere (here through the bridge, without the tree commands or the pyri: file system) reach
+    // the trees and the open editors through the variable storage's change notifications
+    await check("trees and open editors follow changes made elsewhere", async () => {
+        await until(() => ext.changeNotifications, 15000, "change notifications");
+        await ext.call("new_procedure", "vscode_elsewhere", "pyri");
+        await until(async () => (await ext.proceduresTree.getChildren()).some(p => p.name === "vscode_elsewhere"),
+                    15000, "the Procedures tree shows the new procedure");
+
+        const ed = await vscode.window.showTextDocument(
+            await vscode.workspace.openTextDocument(api.procedureUri("vscode_elsewhere")), { preview: false });
+        await ext.call("set_procedure", "vscode_elsewhere", "def vscode_elsewhere():\n    print('changed elsewhere')\n");
+        await until(() => ed.document.getText().includes("changed elsewhere"), 15000, "the open editor reloads");
+
+        // An unsaved edit, then a change elsewhere: saving must not overwrite that change
+        await ed.edit(b => b.insert(new vscode.Position(0, 0), "# unsaved edit\n"));
+        await ext.call("set_procedure", "vscode_elsewhere", "def vscode_elsewhere():\n    print('changed again')\n");
+        await sleep(1500);
+        assert.ok(ed.document.isDirty);
+        assert.equal(await ed.document.save(), false, "saved over a change made elsewhere");
+        assert.match(await ext.call("get_procedure", "vscode_elsewhere"), /changed again/);
+        await vscode.commands.executeCommand("workbench.action.files.revert");
+        assert.match(ed.document.getText(), /changed again/);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+
+        await ext.call("set_global", "greeting", JSON.stringify("changed elsewhere"));
+        await until(async () => (await ext.globalsTree.getChildren()).find(g => g.name === "greeting")?.value === "changed elsewhere",
+                    15000, "the Globals tree shows the new value");
+
+        await ext.call("delete_procedure", "vscode_elsewhere");
+        await until(async () => !(await ext.proceduresTree.getChildren()).some(p => p.name === "vscode_elsewhere"),
+                    15000, "the Procedures tree drops the deleted procedure");
+    });
     await check("new procedure, copy, delete (tree commands)", async () => {
         await ext.call("new_procedure", "vscode_new", "pyri");
         await vscode.commands.executeCommand("pyri.deleteProcedure", { name: "vscode_new" }, true);

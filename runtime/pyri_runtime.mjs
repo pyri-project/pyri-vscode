@@ -21,7 +21,7 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PyRI</titl
 /**
  * Events: "stylesheet" (url), "panelAdded" (info), "panelSelected" (panel_id), "loaded",
  * "loadError" ({title, details, message}), "console" (level, text), "output" ([[line, cssClass]...]),
- * "openProcedure" (name, kind).
+ * "openProcedure" (name, kind), "variableChanges" ({reset, changes} or {supported: false}: bridge.watch_variable_changes).
  */
 export class PyriRuntime extends EventEmitter {
     /**
@@ -70,6 +70,7 @@ export class PyriRuntime extends EventEmitter {
                                     this.emit("panelAdded", info); },
             panelSelected: (panelId) => this.emit("panelSelected", panelId),
             output: (json) => this.emit("output", JSON.parse(json)),
+            variableChanges: (json) => this.emit("variableChanges", JSON.parse(json)),
             openProcedure: (name, kind) => this.emit("openProcedure", name, kind ?? "pyri"),
             // VSCodeWebUIBrowser.hide_loading_screen and show_error
             loaded: () => { this.loaded = true; this.emit("loaded"); },

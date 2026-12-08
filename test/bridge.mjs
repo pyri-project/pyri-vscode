@@ -33,11 +33,42 @@ assert.ok(run.ok, JSON.stringify(run));
 assert.deepEqual(run.printed, ["bridge says hi"]);
 check("run_procedure");
 
+// read_variable: the value and its updated_on, which every edit moves forward (the pyri: files' mtime)
+const r1 = await call("read_variable", "procedure", name);
+assert.match(r1.value, /bridge says hi/);
+assert.ok(r1.updated_on > 1.7e12, JSON.stringify(r1));
+await b.set_procedure(name, `def ${name}():\n    print("bridge says hi again")\n`);
+const r2 = await call("read_variable", "procedure", name);
+assert.ok(r2.updated_on > r1.updated_on, `${r2.updated_on} <= ${r1.updated_on}`);
+check("read_variable");
+
+// watch_variable_changes: a reset when it starts, then the changes, with updated_on matching read_variable
+const messages = [];
+rt.on("variableChanges", (m) => messages.push(m));
+b.watch_variable_changes();
+const waitFor = async (fn, what) => {
+    for (let end = Date.now() + 15000; Date.now() < end; await new Promise(r => setTimeout(r, 100))) {
+        const v = fn();
+        if (v) return v;
+    }
+    throw new Error(`Timed out: ${what}`);
+};
+await waitFor(() => messages.some(m => m.reset), "the first reset");
+await b.set_procedure(name, `def ${name}():\n    print("changed")\n`);
+const change = await waitFor(() => messages.flatMap(m => m.changes ?? []).find(c => c.name === name && c.type === "value"),
+                             "the value change");
+assert.equal(change.device, "procedure");
+assert.deepEqual(change.tags, ["pyri"]);
+assert.equal(change.updated_on, (await call("read_variable", "procedure", name)).updated_on);
+check("watch_variable_changes");
+
 await b.copy_procedure(name, name + "_copy");
 await b.delete_procedure(name);
 await b.delete_procedure(name + "_copy");
 procs = await call("list_procedures");
 assert.ok(!procs.some(p => p.name.startsWith(name)));
+await waitFor(() => messages.flatMap(m => m.changes ?? []).some(c => c.name === name && c.type === "deleted"),
+              "the deleted change");
 check("copy/delete_procedure");
 
 let globals = await call("list_globals");
