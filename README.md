@@ -19,6 +19,9 @@ No `.vsix` package yet; the extension runs from this folder.
   first. The stored Blockly JSON is the same as the WebUI's.
 - **Globals open as JSON in a normal editor** (`pyri:/globals/<name>.json`). Saving sets the value (string and
   numeric types).
+- **Changes made anywhere show up**: the Procedures and Globals trees, and open procedure and global editors, follow
+  changes made in the WebUI, by scripts or procedures, or by another VS Code. An open editor without unsaved edits
+  reloads; one with unsaved edits refuses to save over the newer version (VS Code's "file is newer" conflict).
 - Procedure output goes to the **PyRI Output channel**, with a notification when a run completes. The status bar
   shows the connection and has a Stop All button.
 - The other PyRI panels (Welcome, Jogging, Main program, Cameras, camera viewers, and the Devices, Procedures,
@@ -59,6 +62,11 @@ Settings: `pyri.serverUrl` (default `http://localhost:8000/`, a pyri-webui-serve
 - **Native UI** (`extension/extension.cjs`): the trees, the `pyri:` file system, commands, status bar, Output channel
   and the sandbox-function language features call `runtime/python/pyri_vscode_host/bridge.py`, a small Python API
   over the running core's service clients (procedures, globals, device states, run and stop, output).
+- **Following changes**: `bridge.watch_variable_changes` follows the variable storage's `getf_variable_changes`
+  generator (procedures and globals) and passes the changes to the extension, which refreshes the trees and fires
+  the `pyri:` file system's change events. A file's mtime is its variable's `updated_on` (read with
+  `getf_variable`, together with the value), so VS Code reloads and detects save conflicts as for files on disk.
+  With a variable storage that has no change notifications, the trees poll every 5 seconds instead.
 - **Blockly editor** (`extension/blockly_editor.cjs`, `media/blockly_editor.js`): a parallel JavaScript version of
   the WebUI's Blockly editor, with Blockly running in the webview. The WebUI's Blockly panel can't be mirrored: its
   workspace is an `<iframe>` that the Python component drives directly.
@@ -85,7 +93,7 @@ next to this repository, as in a development workspace.
 2. `podman/stack.sh start`: the stack in the pod `pyri-vscode-stack` (`stop` and `logs` also work).
 3. Tests, each in a container in the pod:
    - `podman/run_vscode_test.sh`: VS Code (stable, under Xvfb) with the extension, running `test/vscode/suite.cjs`
-     (22 checks). Screenshots and logs go to `/tmp/pyri-vscode-test` (`OUT`). `CAMERA_VIEW=pixijs` tests the other
+     (23 checks). Screenshots and logs go to `/tmp/pyri-vscode-test` (`OUT`). `CAMERA_VIEW=pixijs` tests the other
      camera mode, and `THEME="Default Light Modern"` another color theme.
    - `podman/node.sh node test/headless_core.mjs`, `test/bridge.mjs`, `test/camera_mjpeg.mjs`: the runtime, the
      bridge API and the MJPEG stream, in Node without VS Code.

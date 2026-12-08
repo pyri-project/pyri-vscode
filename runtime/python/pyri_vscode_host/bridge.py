@@ -3,6 +3,7 @@ shared runtime. The functions use the running PyriWebUIBrowser's service clients
 the PyRI components (procedure_list_component, globals_list_component, procedure_util). Each returns JSON (or
 None), and the async ones are Promises on the JS side."""
 
+import asyncio
 import json
 import traceback
 
@@ -227,6 +228,98 @@ async def set_global(name, value_json):
     else:
         raise Exception(f"Editing globals of type {datatype} isn't supported in VS Code yet")
     await db.async_setf_variable_value("globals", name, RR.VarValue(rr_value, datatype), None)
+
+
+# --- Variables as files (the pyri: file system), and their changes
+
+
+def _time_ms(t):
+    """A DateTimeUTC as milliseconds since the epoch, to the microsecond (the precision a double keeps), for a file's
+    mtime. The variable storage makes updated_on strictly increase for each variable, so an edit always moves it."""
+    if t is None:
+        return 0
+    t = t[0]
+    return round(int(t["seconds"]) * 1000 + int(t["nanoseconds"]) / 1e6, 3)
+
+
+async def read_variable(device, name):
+    """A procedure ("procedure") or global ("globals") with its datatype, tags and updated_on, read in one call so
+    that the value and its time match"""
+    v = await (await _client("variable_storage")).async_getf_variable(device, name, None)
+    value = v.value.data if device == "procedure" else _plain(v.value.data)
+    return json.dumps(
+        {
+            "value": value,
+            "datatype": v.info.datatype,
+            "tags": list(v.info.tags or []),
+            "updated_on": _time_ms(v.info.updated_on),
+        }
+    )
+
+
+# The changes the extension follows: procedures and globals
+_WATCH_FILTER = json.dumps({"device": {"$in": ["procedure", "globals"]}})
+_watching = False
+
+
+def _post_changes(msg):
+    js.window.pyriVSCodeHost.variableChanges(json.dumps(msg))
+
+
+async def watch_variable_changes():
+    """Forward the variable storage's changes to procedures and globals to the extension host
+    (pyriVSCodeHost.variableChanges). Each message is {"reset": bool, "changes": [...]}: reset means reload
+    everything (the follow started or restarted, the follow fell behind, or a device was reset). A variable storage
+    without change notifications gets {"supported": false}, once, and the extension keeps polling."""
+    global _watching
+    if _watching:
+        return
+    _watching = True
+    change_types = None
+    while True:
+        try:
+            db = await _client("variable_storage")
+        except Exception:
+            await asyncio.sleep(1)
+            continue
+        if not hasattr(db, "async_getf_variable_changes"):
+            _post_changes({"supported": False})
+            return
+        if change_types is None:
+            change_types = {
+                v: k for k, v in RRN.GetConstants("tech.pyri.variable_storage", db)["VariableChangeType"].items()
+            }
+        gen = None
+        try:
+            gen = await db.async_getf_variable_changes(_WATCH_FILTER, None)
+            # Reload now that the generator has started, so no change between the two is missed
+            _post_changes({"reset": True, "changes": []})
+            while True:
+                res = await gen.AsyncNext(None, None)
+                changes = [
+                    {
+                        "type": change_types.get(c.change_type, "reset"),
+                        "device": c.device,
+                        "name": c.name,
+                        "tags": list(c.tags or []),
+                        "updated_on": _time_ms(c.updated_on),
+                    }
+                    for c in res.changes
+                ]
+                reset = not res.complete or any(c["type"] == "reset" for c in changes)
+                if reset or changes:
+                    _post_changes({"reset": reset, "changes": changes})
+        except RR.StopIterationException:
+            pass
+        except Exception:
+            traceback.print_exc()
+            await asyncio.sleep(2)
+        finally:
+            if gen is not None:
+                try:
+                    await gen.AsyncClose(None)
+                except Exception:
+                    pass
 
 
 # --- Devices
