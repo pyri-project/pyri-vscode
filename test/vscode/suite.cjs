@@ -116,7 +116,7 @@ async function run() {
         const labels = list.items.map(i => typeof i.label === "string" ? i.label : i.label.label);
         assert.ok(labels.includes("robot_movej"), labels.slice(0, 20).join(","));
         const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", editor.document.uri, hoverPos);
-        assert.ok(hovers.some(h => h.contents.some(c => (c.value ?? c).includes("robot_movej(joint_pos_degree"))));
+        assert.ok(hovers.some(h => h.contents.some(c => (c.value ?? c).includes("robot_movej(joint_position"))));
         editor.selection = new vscode.Selection(pos, pos);
         await vscode.commands.executeCommand("editor.action.triggerSuggest");
         await sleep(1500);
