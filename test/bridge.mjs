@@ -58,7 +58,7 @@ await b.set_procedure(name, `def ${name}():\n    print("changed")\n`);
 const change = await waitFor(() => messages.flatMap(m => m.changes ?? []).find(c => c.name === name && c.type === "value"),
                              "the value change");
 assert.equal(change.device, "procedure");
-assert.deepEqual(change.tags, ["pyri"]);
+assert.deepEqual(change.tags, ["procedure:pyri"]);
 assert.equal(change.updated_on, (await call("read_variable", "procedure", name)).updated_on);
 check("watch_variable_changes");
 
@@ -71,7 +71,7 @@ await waitFor(() => messages.flatMap(m => m.changes ?? []).some(c => c.name === 
               "the deleted change");
 check("copy/delete_procedure");
 
-let globals = await call("list_globals");
+let globals = (await call("list_globals")).filter(g => g.type === "global");
 assert.deepEqual(globals.find(g => g.name === "greeting")?.value, "hello", JSON.stringify(globals));
 await b.set_global("greeting", JSON.stringify("hi from VS Code"));
 assert.equal((await call("get_global", "greeting")).value, "hi from VS Code");

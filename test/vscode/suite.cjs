@@ -64,6 +64,21 @@ async function run() {
         assert.equal(g?.value, "hello");
         assert.match(ext.globalsTree.getTreeItem(g).description, /"hello".*string/);
     });
+    await check("Globals tree bundles and Show quiet", async () => {
+        const top = await ext.globalsTree.getChildren();
+        const bundle = top.find(x => x.type === "bundle" && x.name === "vscode_capture");
+        assert.ok(bundle, JSON.stringify(top.map(x => x.name)));
+        const item = ext.globalsTree.getTreeItem(bundle);
+        assert.equal(item.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+        assert.match(item.description, /2 members/);
+        assert.deepEqual((await ext.globalsTree.getChildren(bundle)).map(x => x.name),
+                         ["vscode_capture", "vscode_capture_state"]);
+        assert.ok(!top.some(x => x.name === "vscode_capture_state"));
+        await vscode.commands.executeCommand("pyri.toggleShowQuiet");
+        assert.ok((await ext.globalsTree.getChildren()).some(x => x.name === "vscode_capture_state"));
+        await vscode.commands.executeCommand("pyri.toggleShowQuiet");
+        assert.ok(!(await ext.globalsTree.getChildren()).some(x => x.name === "vscode_capture_state"));
+    });
     await check("Devices tree", async () => {
         const robot = await until(async () => { await ext.devicesTree.refresh(); return (await ext.devicesTree.getChildren()).find(d => d.name === "robot" && d.status === "ready"); },
                                   20000, "robot ready");

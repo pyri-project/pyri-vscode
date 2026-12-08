@@ -72,6 +72,11 @@ util.wait_for(
 var_storage = util.connect(util.VARIABLE_STORAGE_URL)
 util.add_procedure(var_storage, "hello_vscode", 'def hello_vscode():\n    print("Hello from PyRI")\n', "pyri")
 util.add_global(var_storage, "greeting", "string", "hello")
+# A bundle: a folder in the Globals tree. vscode_capture_state is quiet: it shows only in the folder, or with Show quiet
+util.add_global(var_storage, "vscode_capture", "string", "image", tags=["bundle:vscode_capture=1"])
+util.add_global(
+    var_storage, "vscode_capture_state", "string", "state", tags=["bundle:vscode_capture=2", "display:quiet"]
+)
 print("STACK READY", flush=True)
 
 while True:

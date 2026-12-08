@@ -126,6 +126,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "pyri.toggleShowQuiet",
+        "title": "Show Quiet Globals",
+        "category": "PyRI",
+        "icon": "$(eye)"
+      },
+      {
         "command": "pyri.showPanel",
         "title": "Show Panel...",
         "category": "PyRI",
@@ -148,6 +154,11 @@
           "command": "pyri.stopAll",
           "when": "view == pyri.procedures",
           "group": "navigation@3"
+        },
+        {
+          "command": "pyri.toggleShowQuiet",
+          "when": "view == pyri.globals",
+          "group": "navigation@1"
         },
         {
           "command": "pyri.refresh",
