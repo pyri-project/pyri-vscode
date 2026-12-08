@@ -51,6 +51,13 @@ hr, .border, .border-top, .border-bottom, .border-left, .border-right { border-c
 .close { color: var(--vscode-foreground); text-shadow: none; }
 .close:hover { color: var(--vscode-foreground); }
 .modal-backdrop.show { opacity: 0.6; }
+/* The WebUI's in-page dialogs (pyri.webui_browser.dialogs). Two classes: each dialog's own style comes later */
+.pyri-dialog-backdrop .pyri-dialog {
+    background-color: var(--vscode-editorWidget-background);
+    color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+    border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+    box-shadow: 0 0 8px 2px var(--vscode-widget-shadow);
+}
 .dropdown-item { color: var(--vscode-foreground); }
 .dropdown-item:hover, .dropdown-item:focus { color: var(--vscode-list-hoverForeground, var(--vscode-foreground)); background-color: var(--vscode-list-hoverBackground); }
 .dropdown-item.active, .dropdown-item:active { color: var(--vscode-list-activeSelectionForeground); background-color: var(--vscode-list-activeSelectionBackground); }

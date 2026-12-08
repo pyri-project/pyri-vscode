@@ -43,7 +43,7 @@ util.wait_connect(util.SIM_ROBOT_URL, timeout=60, process=sim)
 core = start([shutil.which("pyri-core"), "--db-file=/tmp/pyri.db"], "pyri_core.txt")
 device_manager = util.wait_connect(util.DEVICE_MANAGER_URL, timeout=60, process=core)
 util.wait_for(
-    lambda: util.DEFAULT_DEVICES <= {d.local_device_name for d in device_manager.getf_active_devices()},
+    lambda: util.DEFAULT_DEVICES <= {d.nickname for d in device_manager.getf_active_devices()},
     timeout=90,
     message="the default devices were not added",
 )
@@ -55,8 +55,8 @@ detected = util.wait_for(
     timeout=60,
     message="the simulator devices were not detected",
 )
-for local_name, device_name in util.SIM_DEVICES.items():
-    device_manager.add_device(detected[device_name], local_name, [])
+for nickname, device_name in util.SIM_DEVICES.items():
+    device_manager.add_device(detected[device_name], nickname, [])
 devices_states = util.connect(util.DEVICES_STATES_URL)
 util.wait_for(
     lambda: all(
@@ -72,6 +72,14 @@ util.wait_for(
 var_storage = util.connect(util.VARIABLE_STORAGE_URL)
 util.add_procedure(var_storage, "hello_vscode", 'def hello_vscode():\n    print("Hello from PyRI")\n', "pyri")
 util.add_global(var_storage, "greeting", "string", "hello")
+# A second configuration, for the status bar's configuration selector
+if "vscode_other" not in [c.name for c in var_storage.getf_configurations()]:
+    var_storage.add_configuration("vscode_other", "integration test")
+# A bundle: a folder in the Globals tree. vscode_capture_state is quiet: it shows only in the folder, or with Show quiet
+util.add_global(var_storage, "vscode_capture", "string", "image", tags=["bundle:vscode_capture=1"])
+util.add_global(
+    var_storage, "vscode_capture_state", "string", "state", tags=["bundle:vscode_capture=2", "display:quiet"]
+)
 print("STACK READY", flush=True)
 
 while True:

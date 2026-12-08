@@ -12,6 +12,7 @@ from RobotRaconteur.Client import RRN, RR
 from pyri.util.robotraconteur import robotraconteur_data_to_plain
 
 from . import bootstrap
+from pyri.util.variable_storage import new_variable_definition
 
 
 def _core():
@@ -47,11 +48,12 @@ def _plain(v):
 async def list_procedures():
     db = await _client("variable_storage")
     ret = []
-    for name in await db.async_filter_variables("procedure", "", ["blockly", "pyri"], None):
-        tags = list(await db.async_getf_variable_tags("procedure", name, None))
-        doc = await db.async_getf_variable_doc("procedure", name, None)
-        kind = "blockly" if "blockly" in tags else "pyri" if "pyri" in tags else "unknown"
-        ret.append({"name": name, "kind": kind, "doc": doc})
+    for info in await db.async_query_variables_info(
+        json.dumps({"device": "procedure", "tags": {"$in": ["procedure:pyri", "procedure:blockly"]}}), None
+    ):
+        tags = list(info.tags)
+        kind = "blockly" if "procedure:blockly" in tags else "pyri" if "procedure:pyri" in tags else "unknown"
+        ret.append({"name": info.name, "kind": kind, "doc": info.doc, "tags": tags})
     return json.dumps(sorted(ret, key=lambda p: p["name"]))
 
 
@@ -76,18 +78,18 @@ async def new_procedure(name, kind):
         src = json.dumps(new_blockly_procedure(name, ""))
     else:
         src = f"def {name}():\n    pass\n"
-    await db.async_add_variable2(
-        "procedure",
-        name,
-        "string",
-        RR.VarValue(src, "string"),
-        [kind],
-        {},
-        persistence["const"],
-        None,
-        protection["read_write"],
-        [],
-        "User defined procedure",
+    await db.async_add_variable3(
+        new_variable_definition(
+            RRN,
+            db,
+            "procedure",
+            name,
+            "string",
+            RR.VarValue(src, "string"),
+            [f"procedure:{kind}"],
+            persistence=persistence["const"],
+            doc="User defined procedure",
+        ),
         False,
         None,
     )
@@ -99,18 +101,10 @@ async def copy_procedure(name, copy_name):
     value = await db.async_getf_variable_value("procedure", name, None)
     tags = await db.async_getf_variable_tags("procedure", name, None)
     doc = await db.async_getf_variable_doc("procedure", name, None)
-    await db.async_add_variable2(
-        "procedure",
-        copy_name,
-        "string",
-        value,
-        tags,
-        {},
-        persistence["const"],
-        None,
-        protection["read_write"],
-        [],
-        doc,
+    await db.async_add_variable3(
+        new_variable_definition(
+            RRN, db, "procedure", copy_name, "string", value, tags, persistence=persistence["const"], doc=doc
+        ),
         False,
         None,
     )
@@ -144,7 +138,7 @@ async def open_procedure_panel(name):
     db = await _client("variable_storage")
     tags = list(await db.async_getf_variable_tags("procedure", name, None))
     core = _core()
-    if "blockly" in tags:
+    if "procedure:blockly" in tags:
         from pyri.webui_browser.components.procedure_blockly_component import open_blockly_editor_panel
 
         await open_blockly_editor_panel(core, name)
@@ -154,11 +148,11 @@ async def open_procedure_panel(name):
         await open_pyri_editor_panel(core, name)
 
 
-async def open_camera_viewer(camera_local_device_name):
+async def open_camera_viewer(camera_nickname):
     """As the Cameras panel's Open Preview does"""
     from pyri.vision_browser.components.camera_viewer_component import open_camera_viewer_panel
 
-    await open_camera_viewer_panel(_core(), camera_local_device_name)
+    await open_camera_viewer_panel(_core(), camera_nickname)
 
 
 async def show_panel(panel_id):
@@ -177,18 +171,57 @@ def panel_closeable(panel_id):
 # --- Globals
 
 
-async def list_globals():
+async def list_globals(show_quiet=False):
+    """The Globals tree: globals, and bundles (PLAN_0.5.md, section 3) with their members as children. Quiet globals
+    and bundles are left out unless show_quiet, as in the WebUI's Globals list"""
+    from pyri.webui_browser.variable_rows import BundleEntry, build_entries
+
     db = await _client("variable_storage")
+    infos = list(await db.async_query_variables_info(json.dumps({"device": "globals"}), None))
+    bundle_attribute_categories = set()
+    try:
+        for c in await db.async_getf_tag_categories(None):
+            if c.bundle_attribute:
+                bundle_attribute_categories.add(c.category)
+    except Exception:
+        traceback.print_exc()
+    values = {}
+
+    async def item(info, member_of=None, key=None):
+        if info.name not in values:
+            try:
+                values[info.name] = _plain((await db.async_getf_variable_value("globals", info.name, None)).data)
+            except Exception:
+                values[info.name] = None
+        return {
+            "type": "global",
+            "name": info.name,
+            "datatype": info.datatype,
+            "doc": info.doc,
+            "tags": list(info.tags),
+            "value": values[info.name],
+            "member_of": member_of,
+            "key": key,
+        }
+
+    all_bundles = {t.split(":", 1)[1].split("=", 1)[0] for i in infos for t in i.tags if t.startswith("bundle:")}
     ret = []
-    for name in await db.async_filter_variables("globals", "", [], None):
-        info = await db.async_getf_variable_info("globals", name, None)
-        doc = await db.async_getf_variable_doc("globals", name, None)
-        try:
-            value = _plain((await db.async_getf_variable_value("globals", name, None)).data)
-        except Exception:
-            value = None
-        ret.append({"name": name, "datatype": info.datatype, "doc": doc, "value": value})
-    return json.dumps(sorted(ret, key=lambda g: g["name"]))
+    current = None
+    for e in build_entries(infos, bool(show_quiet), all_bundles, lambda c: c in bundle_attribute_categories):
+        if isinstance(e, BundleEntry):
+            current = {
+                "type": "bundle",
+                "name": e.name,
+                "attribute_tags": list(e.attribute_tags),
+                "quiet": e.quiet,
+                "children": [],
+            }
+            ret.append(current)
+        elif e.member_of is not None:
+            current["children"].append(await item(e.info, e.member_of, e.key))
+        else:
+            ret.append(await item(e.info))
+    return json.dumps(ret)
 
 
 async def get_global(name):
@@ -303,6 +336,7 @@ async def watch_variable_changes():
                         "name": c.name,
                         "tags": list(c.tags or []),
                         "updated_on": _time_ms(c.updated_on),
+                        "configuration": getattr(c, "configuration", "") or "",
                     }
                     for c in res.changes
                 ]
@@ -320,6 +354,24 @@ async def watch_variable_changes():
                     await gen.AsyncClose(None)
                 except Exception:
                     pass
+
+
+# --- Configurations (PLAN_0.5.md, section 4)
+
+
+async def configurations():
+    """{"current": name, "configurations": [{name, doc, is_current}]}"""
+    db = await _client("variable_storage")
+    configs = [
+        {"name": c.name, "doc": c.doc, "is_current": bool(c.is_current)}
+        for c in await db.async_getf_configurations(None)
+    ]
+    return json.dumps({"current": next((c["name"] for c in configs if c["is_current"]), ""), "configurations": configs})
+
+
+async def set_current_configuration(name):
+    """Change the current configuration. The variable storage refuses while a program runs"""
+    await (await _client("variable_storage")).async_setf_current_configuration(name, None)
 
 
 # --- Devices

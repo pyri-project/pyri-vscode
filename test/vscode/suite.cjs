@@ -64,6 +64,21 @@ async function run() {
         assert.equal(g?.value, "hello");
         assert.match(ext.globalsTree.getTreeItem(g).description, /"hello".*string/);
     });
+    await check("Globals tree bundles and Show quiet", async () => {
+        const top = await ext.globalsTree.getChildren();
+        const bundle = top.find(x => x.type === "bundle" && x.name === "vscode_capture");
+        assert.ok(bundle, JSON.stringify(top.map(x => x.name)));
+        const item = ext.globalsTree.getTreeItem(bundle);
+        assert.equal(item.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+        assert.match(item.description, /2 members/);
+        assert.deepEqual((await ext.globalsTree.getChildren(bundle)).map(x => x.name),
+                         ["vscode_capture", "vscode_capture_state"]);
+        assert.ok(!top.some(x => x.name === "vscode_capture_state"));
+        await vscode.commands.executeCommand("pyri.toggleShowQuiet");
+        assert.ok((await ext.globalsTree.getChildren()).some(x => x.name === "vscode_capture_state"));
+        await vscode.commands.executeCommand("pyri.toggleShowQuiet");
+        assert.ok(!(await ext.globalsTree.getChildren()).some(x => x.name === "vscode_capture_state"));
+    });
     await check("Devices tree", async () => {
         const robot = await until(async () => { await ext.devicesTree.refresh(); return (await ext.devicesTree.getChildren()).find(d => d.name === "robot" && d.status === "ready"); },
                                   20000, "robot ready");
@@ -116,7 +131,7 @@ async function run() {
         const labels = list.items.map(i => typeof i.label === "string" ? i.label : i.label.label);
         assert.ok(labels.includes("robot_movej"), labels.slice(0, 20).join(","));
         const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", editor.document.uri, hoverPos);
-        assert.ok(hovers.some(h => h.contents.some(c => (c.value ?? c).includes("robot_movej(joint_pos_degree"))));
+        assert.ok(hovers.some(h => h.contents.some(c => (c.value ?? c).includes("robot_movej(joint_position"))));
         editor.selection = new vscode.Selection(pos, pos);
         await vscode.commands.executeCommand("editor.action.triggerSuggest");
         await sleep(1500);
@@ -239,6 +254,21 @@ async function run() {
         await until(async () => !(await devices.probeOverlay()).modals.includes("Add Device"), 15000, "dialog closed");
         await vscode.commands.executeCommand("workbench.action.joinAllGroups");
     });
+    await check("an in-page dialog (pyri.webui_browser.dialogs) shows as an overlay over the tab", async () => {
+        const devices = await ext.showPanel("devices");
+        await until(() => devices.rendered, 15000, "Devices rendered");
+        assert.ok((await devices.testInput("New Configuration...", ["click"])).ok, "no New Configuration... item");
+        const shown = await until(async () => {
+            const o = await devices.probeOverlay();
+            return o.dialogs.some(d => d.text.startsWith("New configuration")) && o;
+        }, 15000, "New configuration dialog in the Devices tab");
+        const d = shown.dialogs[0];
+        assert.equal(d.position, "fixed", `the dialog is not an overlay: ${JSON.stringify(shown)}`);
+        assert.ok(d.top >= 0 && d.bottom <= d.height, `the dialog is not in the view: ${JSON.stringify(d)}`);
+        screenshot("08_dialog_overlay");
+        assert.ok((await devices.testInput("Cancel", ["click"])).ok, "no Cancel button");
+        await until(async () => (await devices.probeOverlay()).dialogs.length === 0, 15000, "dialog closed");
+    });
     await check("Blockly procedure: edit in the Blockly editor, save, run", async () => {
         await ext.call("new_procedure", "vscode_blockly", "blockly");
         await ext.proceduresTree.refresh();
@@ -305,6 +335,14 @@ async function run() {
         await sleep(500);
         screenshot(`06_camera_${ext.rt.cameraView}`);
         view.panel.dispose();
+    });
+    // Last: changing the configuration deactivates the sim devices (they are in "default")
+    await check("configuration in the status bar, and changing it", async () => {
+        await until(() => ext.configStatus.text.includes("default"), 10000, "default in the status bar");
+        await vscode.commands.executeCommand("pyri.selectConfiguration", "vscode_other");
+        await until(() => ext.configStatus.text.includes("vscode_other"), 10000, "vscode_other in the status bar");
+        await vscode.commands.executeCommand("pyri.selectConfiguration", "default");
+        await until(() => ext.configStatus.text.includes("default"), 10000, "back to default");
     });
     await check("no runtime load error", async () => assert.equal(runtimeError, null, JSON.stringify(runtimeError)));
 

@@ -48,7 +48,7 @@ console.log(`ok: stream: ${parts.length} JPEG frames in 3 s (${(parts.length / 3
 // Move the robot between two poses: the latest frame changes
 const frameUrl = src.replace("/stream/", "/frame/").replace(".mjpg", "");
 const frame = async () => Buffer.from(await (await fetch(frameUrl)).arrayBuffer());
-const pose = (j1) => `def cam_pose_${j1}():\n    robot_movej([${j1}, -80, 80, -90, -80, 15], 100, True)\n`;
+const pose = (j1) => `def cam_pose_${j1}():\n    robot_movej(geometry_degrees_to_radians([${j1}, -80, 80, -90, -80, 15]), 100, True)\n`;
 for (const j1 of [10, 60]) {
     try { await b.new_procedure(`cam_pose_${j1}`, "pyri"); } catch (e) { /* left from a previous run */ }
     await b.set_procedure(`cam_pose_${j1}`, pose(j1));

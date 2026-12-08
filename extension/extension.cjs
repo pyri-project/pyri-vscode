@@ -22,14 +22,17 @@ class PyriExtension {
         this.log = vscode.window.createOutputChannel("PyRI Runtime", { log: true });
         this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
         this.stopStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+        // The current configuration (such as real or sim): click to change it
+        this.configStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 98);
         this.panels = new Map(); // panel_id -> PanelView
         // The tab that shows the overlays (dialogs and modals PyRI adds to <body>): the tab last interacted with
         this.overlayOwner = null;
         this.loaded = false;
+        this.showQuiet = false;
         // True when the variable storage sends change notifications: the procedures and globals trees then
         // refresh on changes instead of polling
         this.changeNotifications = false;
-        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus);
+        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus, this.configStatus);
         this.ready = this._start();
     }
 
@@ -92,6 +95,8 @@ class PyriExtension {
             this.stopStatus.command = "pyri.stopAll";
             this.stopStatus.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
             this.stopStatus.show();
+            this.configStatus.command = "pyri.selectConfiguration";
+            this.updateConfigurationStatus();
             this.loadSandboxFunctions().catch(e => this.log.warn(`Sandbox functions: ${e.message}`));
             return this;
         } catch (e) {
@@ -117,10 +122,12 @@ class PyriExtension {
         if (msg.reset) {
             this.fs.fireChangedAllOpen();
         }
+        if (msg.reset || msg.changes.some(c => c.type === "configuration")) this.updateConfigurationStatus();
         const events = [];
         for (const c of msg.changes) {
+            if (c.type === "configuration") continue;
             const uri = c.device === "procedure"
-                ? procedureUri(c.name, c.tags.includes("blockly") ? "blockly" : "pyri") : globalUri(c.name);
+                ? procedureUri(c.name, c.tags.includes("procedure:blockly") ? "blockly" : "pyri") : globalUri(c.name);
             const type = c.type === "added" ? vscode.FileChangeType.Created
                 : c.type === "deleted" ? vscode.FileChangeType.Deleted : vscode.FileChangeType.Changed;
             events.push({ type, uri });
@@ -128,6 +135,20 @@ class PyriExtension {
         if (events.length) this.fs.emitter.fire(events);
         if (msg.reset || msg.changes.some(c => c.device === "procedure")) this.proceduresTree?.refresh(true);
         if (msg.reset || msg.changes.some(c => c.device === "globals")) this.globalsTree?.refresh(true);
+    }
+
+    async updateConfigurationStatus() {
+        try {
+            const { current, configurations } = await this.call("configurations");
+            this.configuration = current;
+            this.configStatus.text = `$(settings) ${current}`;
+            this.configStatus.tooltip = `PyRI configuration: ${current}` +
+                (configurations.length > 1 ? ` (of ${configurations.map(c => c.name).join(", ")})` : "") +
+                "\nPer-configuration variables, such as devices, have a value for each configuration. Click to change.";
+            this.configStatus.show();
+        } catch (e) {
+            this.log.warn(`Reading the configurations failed: ${e.message}`);
+        }
     }
 
     // --- Panels (webview tabs mirroring the PyRI panels)
@@ -325,7 +346,12 @@ window.addEventListener("message", (e) => {
         // Test hook: what the tab's overlay shows
         const o = document.getElementById("overlay");
         return vscode.postMessage({ type: "probe", nodes: o.getElementsByTagName("*").length,
-            modals: [...o.querySelectorAll(".modal-title")].map(t => t.textContent.trim()) });
+            modals: [...o.querySelectorAll(".modal-title")].map(t => t.textContent.trim()),
+            dialogs: [...o.querySelectorAll(".pyri-dialog-backdrop")].map(b => {
+                const d = b.querySelector(".pyri-dialog"), r = d?.getBoundingClientRect();
+                return { position: getComputedStyle(b).position, text: d?.textContent.trim().slice(0, 60) ?? "",
+                         top: r?.top, bottom: r?.bottom, height: window.innerHeight };
+            }) });
     }
     if (e.data.probe === "camera") {
         // Test hook: what the camera views show
@@ -524,7 +550,7 @@ class PyriFileSystem {
             return (await this.ext.call("list_procedures")).filter(x => x.kind === "pyri" || x.kind === "blockly")
                 .map(x => [`${x.name}.${x.kind === "blockly" ? "blockly" : "py"}`, vscode.FileType.File]);
         }
-        return (await this.ext.call("list_globals")).map(x => [`${x.name}.json`, vscode.FileType.File]);
+        return flattenGlobals(await this.ext.call("list_globals", true)).map(x => [`${x.name}.json`, vscode.FileType.File]);
     }
 
     async readFile(uri) { return Buffer.from((await this._read(uri)).text, "utf8"); }
@@ -568,6 +594,13 @@ class PyriFileSystem {
 
 // --- Trees
 
+/** The globals of list_globals, with the bundles' members, each once */
+function flattenGlobals(nodes) {
+    const seen = new Map();
+    for (const n of nodes) for (const g of n.type === "bundle" ? n.children : [n]) seen.set(g.name, g);
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 class Tree {
     /** followsChanges: the tree refreshes on variable changes (PyriExtension.onVariableChanges) and polls only when
      * the variable storage has no change notifications */
@@ -606,7 +639,7 @@ class Tree {
     }
 
     async getChildren(element) {
-        if (element) return [];
+        if (element) return element.children ?? [];
         if (!this.data) {
             await this.ext.ready;
             this.data = await this.load();
@@ -634,11 +667,25 @@ function registerTrees(ext, context) {
         item.resourceUri = p.kind === "pyri" || p.kind === "blockly" ? procedureUri(p.name, p.kind) : undefined;
         return item;
     }, 5000, true);
-    ext.globalsTree = new Tree(ext, () => ext.call("list_globals"), (g) => {
+    // Bundles are folders with their members; quiet globals and bundles show with "Show quiet" (pyri.toggleShowQuiet)
+    ext.globalsTree = new Tree(ext, () => ext.call("list_globals", ext.showQuiet), (g) => {
+        if (g.type === "bundle") {
+            const item = new vscode.TreeItem(g.name, vscode.TreeItemCollapsibleState.Collapsed);
+            item.id = `bundle:${g.name}`;
+            const n = g.children.length;
+            item.description = [`${n} member${n === 1 ? "" : "s"}`, ...g.attribute_tags].join("  ") +
+                (g.quiet ? "  (quiet)" : "");
+            item.tooltip = `Bundle ${g.name}`;
+            item.contextValue = "pyriBundle";
+            item.iconPath = new vscode.ThemeIcon(g.attribute_tags.length ? "file-media" : "folder");
+            return item;
+        }
         const item = new vscode.TreeItem(g.name);
+        if (g.member_of) item.id = `${g.member_of}/${g.name}`;
         const value = JSON.stringify(g.value);
         item.description = `${value.length > 40 ? value.slice(0, 40) + "…" : value}  (${g.datatype})`;
-        item.tooltip = new vscode.MarkdownString(`**${g.name}** (${g.datatype})\n\n${g.doc ?? ""}`).appendCodeblock(JSON.stringify(g.value, null, 2), "json");
+        item.tooltip = new vscode.MarkdownString(`**${g.name}** (${g.datatype})\n\n${g.doc ?? ""}` +
+            (g.tags?.length ? `\n\nTags: ${g.tags.map(t => "`" + t + "`").join(" ")}` : "")).appendCodeblock(JSON.stringify(g.value, null, 2), "json");
         item.contextValue = "pyriGlobal";
         item.iconPath = new vscode.ThemeIcon("symbol-variable");
         item.command = { command: "pyri.editGlobal", title: "Edit Value", arguments: [g] };
@@ -687,6 +734,25 @@ function registerCommands(ext, context) {
         }
     }));
     cmd("pyri.showRuntimeLog", () => ext.log.show());
+    cmd("pyri.selectConfiguration", async (name) => {
+        if (typeof name !== "string") {
+            const { configurations } = await ext.call("configurations");
+            const pick = await vscode.window.showQuickPick(configurations.map(c => ({
+                label: c.name, description: c.is_current ? "current" : "", detail: c.doc || undefined,
+            })), { placeHolder: "PyRI configuration" });
+            if (!pick) return;
+            name = pick.label;
+        }
+        await ext.call("set_current_configuration", name);
+        await ext.updateConfigurationStatus();
+    });
+    // Quiet globals and bundles (display:quiet, display:quiet_bundle) are hidden until shown, as in the WebUI
+    cmd("pyri.toggleShowQuiet", async () => {
+        ext.showQuiet = !ext.showQuiet;
+        vscode.window.setStatusBarMessage(ext.showQuiet ? "PyRI: showing quiet globals" : "PyRI: hiding quiet globals",
+            3000);
+        await ext.globalsTree.refresh();
+    });
     cmd("pyri.refresh", () => Promise.all([ext.proceduresTree, ext.globalsTree, ext.devicesTree, ext.panelsTree]
         .map(t => t.refresh())));
     const newProcedure = (kind) => async () => {

@@ -93,7 +93,7 @@ next to this repository, as in a development workspace.
 2. `podman/stack.sh start`: the stack in the pod `pyri-vscode-stack` (`stop` and `logs` also work).
 3. Tests, each in a container in the pod:
    - `podman/run_vscode_test.sh`: VS Code (stable, under Xvfb) with the extension, running `test/vscode/suite.cjs`
-     (23 checks). Screenshots and logs go to `/tmp/pyri-vscode-test` (`OUT`). `CAMERA_VIEW=pixijs` tests the other
+     (25 checks). Screenshots and logs go to `/tmp/pyri-vscode-test` (`OUT`). `CAMERA_VIEW=pixijs` tests the other
      camera mode, and `THEME="Default Light Modern"` another color theme.
    - `podman/node.sh node test/headless_core.mjs`, `test/bridge.mjs`, `test/camera_mjpeg.mjs`: the runtime, the
      bridge API and the MJPEG stream, in Node without VS Code.
