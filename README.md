@@ -10,7 +10,7 @@ No `.vsix` package yet; the extension runs from this folder.
 ## Features
 
 - A PyRI activity-bar container with native **Procedures**, **Globals**, **Devices** and **Panels** trees.
-  Procedures has New, Run, Copy, Delete and Stop All; Globals has Edit Value; Devices shows status icons and state
+  Procedures has New, Run, Copy, Rename, Delete and Stop All; Globals has Edit Value and Rename; Devices shows status icons and state
   flags, updated every second.
 - **PyRI procedures open in a normal text editor** (`pyri:/procedures/<name>.py`), with Run and Stop All in the
   editor title. Saving writes to the variable storage. Sandbox functions get completion, hover and signature help.
@@ -22,6 +22,9 @@ No `.vsix` package yet; the extension runs from this folder.
 - **Changes made anywhere show up**: the Procedures and Globals trees, and open procedure and global editors, follow
   changes made in the WebUI, by scripts or procedures, or by another VS Code. An open editor without unsaved edits
   reloads; one with unsaved edits refuses to save over the newer version (VS Code's "file is newer" conflict).
+- **Renaming** a procedure or global (from the tree, or as a file) keeps it the same variable (the variable storage's
+  `rename_variable`), and open editors follow it. Copying or renaming a procedure renames its function too, since the
+  sandbox runs the function named after the procedure.
 - Procedure output goes to the **PyRI Output channel**, with a notification when a run completes. The status bar
   shows the connection and has a Stop All button.
 - The other PyRI panels (Welcome, Jogging, Main program, Cameras, camera viewers, and the Devices, Procedures,

@@ -180,11 +180,51 @@ async function run() {
         await until(async () => !(await ext.proceduresTree.getChildren()).some(p => p.name === "vscode_elsewhere"),
                     15000, "the Procedures tree drops the deleted procedure");
     });
-    await check("new procedure, copy, delete (tree commands)", async () => {
+    await check("new procedure, copy, rename, delete (tree commands)", async () => {
         await ext.call("new_procedure", "vscode_new", "pyri");
-        await vscode.commands.executeCommand("pyri.deleteProcedure", { name: "vscode_new" }, true);
+        await ext.call("set_procedure", "vscode_new", "def vscode_new():\n    print('copied and renamed')\n");
+        // A copy runs: its function is renamed with it
+        await ext.call("copy_procedure", "vscode_new", "vscode_copy");
+        assert.match(await ext.call("get_procedure", "vscode_copy"), /^def vscode_copy\(\):/);
+        assert.deepEqual((await ext.call("run_procedure", "vscode_copy")).printed, ["copied and renamed"]);
+        await vscode.commands.executeCommand("pyri.deleteProcedure", { name: "vscode_copy" }, true);
+
+        // Rename, with the procedure open: the editor follows it, the old name is gone, and it still runs
+        const uid = (await ext.call("read_variable", "procedure", "vscode_new")).uid;
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(api.procedureUri("vscode_new")));
+        await vscode.commands.executeCommand("pyri.renameProcedure", { name: "vscode_new", kind: "pyri" }, "vscode_renamed");
+        const procs = await ext.call("list_procedures");
+        assert.ok(procs.some(p => p.name === "vscode_renamed") && !procs.some(p => p.name === "vscode_new"));
+        assert.equal((await ext.call("read_variable", "procedure", "vscode_renamed")).uid, uid, "not the same variable");
+        await until(() => vscode.window.activeTextEditor?.document.uri.path === "/procedures/vscode_renamed.py" &&
+                          /^def vscode_renamed\(\):/.test(vscode.window.activeTextEditor.document.getText()),
+                    15000, "the open editor follows the rename");
+        assert.deepEqual((await ext.call("run_procedure", "vscode_renamed")).printed, ["copied and renamed"]);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+        // Renaming onto another procedure is refused
+        await ext.call("new_procedure", "vscode_other", "pyri");
+        await assert.rejects(ext.fs.rename(api.procedureUri("vscode_renamed"), api.procedureUri("vscode_other"),
+                                           { overwrite: false }));
+        assert.match(await ext.call("get_procedure", "vscode_other"), /^def vscode_other\(\):/);
+
+        // A global
+        const greeting = await ext.call("read_variable", "globals", "greeting");
+        try {
+            await vscode.commands.executeCommand("pyri.renameGlobal", { name: "greeting" }, "vscode_greeting");
+            const renamedGreeting = await ext.call("read_variable", "globals", "vscode_greeting");
+            assert.deepEqual([renamedGreeting.value, renamedGreeting.uid], [greeting.value, greeting.uid]);
+            await until(async () => { await ext.globalsTree.refresh();
+                                      return (await ext.globalsTree.getChildren()).some(g => g.name === "vscode_greeting"); },
+                        15000, "the Globals tree shows the renamed global");
+        } finally {
+            await ext.call("rename_variable", "globals", "vscode_greeting", "greeting").catch(() => {});
+        }
+
+        for (const n of ["vscode_renamed", "vscode_other"]) {
+            await vscode.commands.executeCommand("pyri.deleteProcedure", { name: n }, true);
+        }
         await ext.proceduresTree.refresh();
-        assert.ok(!(await ext.proceduresTree.getChildren()).some(p => p.name === "vscode_new"));
+        assert.ok(!(await ext.proceduresTree.getChildren()).some(p => p.name.startsWith("vscode_")));
     });
 
     await check("Welcome panel opened as a tab at startup", async () => {

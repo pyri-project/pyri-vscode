@@ -122,6 +122,22 @@ async def copy_procedure(name, copy_name):
     )
 
 
+async def rename_variable(device, name, new_name):
+    """Rename a procedure ("procedure") or global ("globals"). It stays the same variable (rename_variable keeps its
+    uid, tags and doc). A procedure's function is renamed too, so it still runs: that is a second change, right after
+    the rename"""
+    db = await _client("variable_storage")
+    if device == "procedure":
+        check_procedure_name(new_name)
+    await db.async_rename_variable(device, name, new_name, None)
+    if device == "procedure" and new_name != name:
+        value = await db.async_getf_variable_value("procedure", new_name, None)
+        tags = list(await db.async_getf_variable_tags("procedure", new_name, None) or [])
+        src = rename_in_procedure_source(value.data, tags, name, new_name)
+        if src != value.data:
+            await db.async_setf_variable_value("procedure", new_name, RR.VarValue(src, "string"), None)
+
+
 async def delete_procedure(name):
     await (await _client("variable_storage")).async_delete_variable("procedure", name, None)
 
@@ -288,7 +304,7 @@ def _time_ms(t):
 
 
 async def read_variable(device, name):
-    """A procedure ("procedure") or global ("globals") with its datatype, tags and updated_on, read in one call so
+    """A procedure ("procedure") or global ("globals") with its datatype, tags, updated_on and uid, read in one call so
     that the value and its time match"""
     v = await (await _client("variable_storage")).async_getf_variable(device, name, None)
     value = v.value.data if device == "procedure" else _plain(v.value.data)
@@ -298,6 +314,7 @@ async def read_variable(device, name):
             "datatype": v.info.datatype,
             "tags": list(v.info.tags or []),
             "updated_on": _time_ms(v.info.updated_on),
+            "uid": getattr(v.info, "uid", "") or "",
         }
     )
 

@@ -109,6 +109,11 @@
         "category": "PyRI"
       },
       {
+        "command": "pyri.renameProcedure",
+        "title": "Rename...",
+        "category": "PyRI"
+      },
+      {
         "command": "pyri.deleteProcedure",
         "title": "Delete",
         "category": "PyRI"
@@ -124,6 +129,11 @@
         "title": "Edit Value",
         "category": "PyRI",
         "icon": "$(edit)"
+      },
+      {
+        "command": "pyri.renameGlobal",
+        "title": "Rename...",
+        "category": "PyRI"
       },
       {
         "command": "pyri.selectConfiguration",
@@ -199,14 +209,24 @@
           "group": "2_edit@1"
         },
         {
-          "command": "pyri.deleteProcedure",
+          "command": "pyri.renameProcedure",
           "when": "viewItem =~ /^pyriProcedure/",
           "group": "2_edit@2"
+        },
+        {
+          "command": "pyri.deleteProcedure",
+          "when": "viewItem =~ /^pyriProcedure/",
+          "group": "2_edit@3"
         },
         {
           "command": "pyri.editGlobal",
           "when": "viewItem == pyriGlobal",
           "group": "inline"
+        },
+        {
+          "command": "pyri.renameGlobal",
+          "when": "viewItem == pyriGlobal",
+          "group": "2_edit@1"
         }
       ],
       "editor/title": [
@@ -236,6 +256,14 @@
         },
         {
           "command": "pyri.editGlobal",
+          "when": "false"
+        },
+        {
+          "command": "pyri.renameProcedure",
+          "when": "false"
+        },
+        {
+          "command": "pyri.renameGlobal",
           "when": "false"
         }
       ]
