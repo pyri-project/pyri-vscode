@@ -40,7 +40,9 @@ No `.vsix` package yet; the extension runs from this folder.
   menu (the selected ones; select several with Ctrl/Shift), Import from the title bar. Formats come from the
   variable storage's format plugins: Robot Raconteur JSON (numbers as JSON, or exact as `$b64value`), txt and csv
   (these ask for the type), and any a plugin adds. Import checks the file first, asks for the name (one global) and
-  whether to replace globals that exist, and shows what it will do before it changes anything. The WebUI Globals
+  whether to replace globals that exist, and shows what it will do before it changes anything. Files from other
+  Robot Raconteur programs import too: plain JSON asks for the type, a map of values asks whether to make one global
+  per entry, and a file without PyRI's details asks for the documentation, tags, persistence and protection. The WebUI Globals
   panel's Import and Export buttons work too, through VS Code's file dialogs.
 - **Changes made anywhere show up**: the Procedures and Globals trees, and open procedure and global editors, follow
   changes made in the WebUI, by scripts or procedures, or by another VS Code. An open editor without unsaved edits

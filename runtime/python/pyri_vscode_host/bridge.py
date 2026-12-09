@@ -425,16 +425,30 @@ async def export_globals(names_json, format):
     )
 
 
-async def import_globals(data, filename, format="", name="", datatype="", overwrite=False, dry_run=True):
-    """Import globals from a file's bytes (a Uint8Array). Returns the VariableImportResult as JSON, with summary
-    (the text for the user)"""
-    from pyri.util.variable_files import import_summary
+async def import_globals(
+    data, filename, format="", name="", datatype="", overwrite=False, dry_run=True, options_json="{}"
+):
+    """Import globals from a file's bytes (a Uint8Array). options_json: {split, doc, tags, persistence,
+    default_protection} (pyri.util.variable_files.import_options). Returns the VariableImportResult as JSON, with
+    summary (the text for the user) and flags (what the service found in the file: map, needs_datatype, metadata)"""
+    from pyri.util.variable_files import import_options, import_summary, result_flags
     from pyri.webui_browser.variable_transfer_ui import import_file
 
     db = await _transfer_client()
     b = data.to_bytes() if hasattr(data, "to_bytes") else bytes(data)
+    options = import_options(**json.loads(options_json or "{}"))
     res = await import_file(
-        db, "globals", b, str(filename), format or "", name or "", datatype or "", (), bool(overwrite), bool(dry_run)
+        db,
+        "globals",
+        b,
+        str(filename),
+        format or "",
+        name or "",
+        datatype or "",
+        (),
+        bool(overwrite),
+        bool(dry_run),
+        options,
     )
     return json.dumps(
         {
@@ -451,6 +465,7 @@ async def import_globals(data, filename, format="", name="", datatype="", overwr
                 }
                 for i in res.items
             ],
+            "flags": result_flags(res),
             "summary": import_summary(res),
         }
     )

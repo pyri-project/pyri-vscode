@@ -238,15 +238,42 @@ json.dumps({"ok": r.ok, "items": [(i.name, i.action) for i in r.items], "same": 
             const txt = vscode.Uri.file(path.join(out, "vscode_number.txt"));
             fs.writeFileSync(txt.fsPath, "2.5\n");
             r = await vscode.commands.executeCommand("pyri.importGlobals", txt,
-                                                     { name: "vscode_number", datatype: "double", overwrite: false, confirmed: true });
+                                                     { name: "vscode_number", datatype: "double", overwrite: false,
+                                                       details: { doc: "a number", tags: [] }, confirmed: true });
             assert.ok(r?.ok, JSON.stringify(r));
             const v = (await ext.call("get_global", "vscode_number")).value;
             assert.equal(Array.isArray(v) ? v[0] : v, 2.5);
+            const numberDoc = await ext.rt.pyodide.runPythonAsync(`
+from pyri_vscode_host import bootstrap
+db = bootstrap.core.device_manager.get_device_subscription("variable_storage").GetDefaultClient()
+(await db.async_getf_variable_info("globals", "vscode_number", None)).doc
+`);
+            assert.equal(numberDoc, "a number");
+
+            // From elsewhere: a map of values (one global per entry, or one), and plain JSON (needs the type)
+            const map = vscode.Uri.file(path.join(out, "vscode_map.json"));
+            fs.writeFileSync(map.fsPath, JSON.stringify({ "$type": "varvalue{string}", "$value": {
+                vscode_map_a: { "$type": "double", "$value": 1.5 }, vscode_map_b: { "$type": "string", "$value": "x" } } }));
+            r = await vscode.commands.executeCommand("pyri.importGlobals", map,
+                                                     { overwrite: false, split: true, details: {}, confirmed: true });
+            assert.ok(r?.ok, JSON.stringify(r));
+            assert.deepEqual(r.items.map(i => i.name).sort(), ["vscode_map_a", "vscode_map_b"]);
+            r = await vscode.commands.executeCommand("pyri.importGlobals", map,
+                                                     { name: "vscode_map", overwrite: false, split: false, details: {},
+                                                       confirmed: true });
+            assert.deepEqual(r.items.map(i => [i.name, i.datatype]), [["vscode_map", "varvalue{string}"]]);
+            const plain = vscode.Uri.file(path.join(out, "vscode_plain.json"));
+            fs.writeFileSync(plain.fsPath, "[[1, 2], [3, 4]]");
+            r = await vscode.commands.executeCommand("pyri.importGlobals", plain,
+                                                     { name: "vscode_plain", datatype: "int32[*]", overwrite: false,
+                                                       details: {}, confirmed: true });
+            assert.ok(r?.ok, JSON.stringify(r));
+            assert.deepEqual((await ext.call("get_global", "vscode_plain")).value, [[1, 2], [3, 4]]);
         } finally {
             await ext.rt.pyodide.runPythonAsync(`
 from pyri_vscode_host import bootstrap
 db = bootstrap.core.device_manager.get_device_subscription("variable_storage").GetDefaultClient()
-for n in ("vscode_imported", "vscode_number"):
+for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "vscode_map", "vscode_plain"):
     try:
         await db.async_delete_variable("globals", n, None)
     except Exception:

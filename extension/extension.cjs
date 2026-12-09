@@ -1151,7 +1151,32 @@ function registerCommands(ext, context) {
         vscode.window.setStatusBarMessage(`PyRI: exported ${list.length} global${list.length === 1 ? "" : "s"} to ${path.basename(uri.path)}`, 5000);
         return uri;
     });
-    // options (for tests and scripts): { format, name, datatype, overwrite, confirmed }. Returns the import's result
+    // The details of imported globals, for a file that doesn't have them: {} for the defaults, undefined if canceled
+    const askImportDetails = async (filename) => {
+        const pick = await vscode.window.showQuickPick(
+            [{ label: "Use the defaults", description: "No documentation or tags, normal, read and write", set: false },
+             { label: "Set the details...", description: "Documentation, tags, persistence and protection", set: true }],
+            { placeHolder: `${filename} doesn't have the globals' details` });
+        if (!pick) return undefined;
+        if (!pick.set) return {};
+        const doc = await vscode.window.showInputBox({ prompt: "Documentation of the imported globals" });
+        if (doc === undefined) return undefined;
+        const tags = await vscode.window.showInputBox({
+            prompt: "Tags, separated by commas (tags that aren't defined are left out)" });
+        if (tags === undefined) return undefined;
+        const persistence = (await vscode.window.showQuickPick(
+            [{ label: "Normal", value: "normal" }, { label: "Temporary", value: "temporary" },
+             { label: "Persistent", value: "persistent" }], { placeHolder: "Persistence" }))?.value;
+        if (!persistence) return undefined;
+        const protection = (await vscode.window.showQuickPick(
+            [{ label: "Read and write", value: "read_write" }, { label: "Read only", value: "read_only" },
+             { label: "Private", value: "private" }], { placeHolder: "Protection" }))?.value;
+        if (!protection) return undefined;
+        return { doc, tags: tags.split(/[,\s]+/).filter(Boolean), persistence, default_protection: protection };
+    };
+    // options (for tests and scripts): { format, name, datatype, overwrite, split, details, confirmed }. details: the
+    // details of a file without them ({doc, tags, persistence, default_protection}; {} for the defaults). Returns the
+    // import's result
     cmd("pyri.importGlobals", async (uri, options = {}) => {
         if (!(uri instanceof vscode.Uri)) uri = undefined;
         const formats = (await ext.call("variable_formats", "[]")).filter(f => f.can_import);
@@ -1185,8 +1210,47 @@ function registerCommands(ext, context) {
         }
         let name = options.name ?? "";
         let overwrite = options.overwrite ?? false;
-        const check = () => ext.call("import_globals", data, filename, format, name, datatype, overwrite, true);
+        const importOptions = {};
+        const check = () => ext.call("import_globals", data, filename, format, name, datatype, overwrite, true,
+                                     JSON.stringify(importOptions));
         let res = await check();
+        // A file that doesn't give its datatype (plain JSON)
+        if (res.flags?.needs_datatype && !datatype) {
+            const other = "Other type...";
+            const simple = [...new Set(formats.flatMap(f => f.import_datatypes))];
+            datatype = await vscode.window.showQuickPick([...simple, other],
+                { placeHolder: `The data type of ${filename} (the file doesn't say)` });
+            if (datatype === other) {
+                datatype = await vscode.window.showInputBox({ prompt: "A Robot Raconteur type",
+                                                              placeHolder: "com.robotraconteur.geometry.Pose" });
+            }
+            if (!datatype) return undefined;
+            res = await check();
+        }
+        // A map of values from elsewhere: one global per entry, or one global
+        if (res.flags?.map) {
+            let split = options.split;
+            if (split === undefined) {
+                split = (await vscode.window.showQuickPick(
+                    [{ label: "One global per entry", split: true },
+                     { label: "One global", description: "varvalue{string}", split: false }],
+                    { placeHolder: `${filename} is a map of values` }))?.split;
+                if (split === undefined) return undefined;
+            }
+            if (!split) {
+                importOptions.split = false;
+                res = await check();
+            }
+        }
+        // A file without PyRI's details (doc, tags, persistence, protection)
+        if (res.ok && res.flags?.metadata === false) {
+            const details = options.details ?? await askImportDetails(filename);
+            if (details === undefined) return undefined;
+            if (Object.keys(details).length) {
+                Object.assign(importOptions, details);
+                res = await check();
+            }
+        }
         // A file of one variable: confirm its name
         if (options.name === undefined && res.items.length === 1) {
             const n = await vscode.window.showInputBox({ prompt: `Import ${filename} as global`,
@@ -1222,7 +1286,8 @@ function registerCommands(ext, context) {
         }
         res = await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: `PyRI: importing ${filename}` },
-            () => ext.call("import_globals", data, filename, format, name, datatype, overwrite, false));
+            () => ext.call("import_globals", data, filename, format, name, datatype, overwrite, false,
+                           JSON.stringify(importOptions)));
         await ext.globalsTree.refresh();
         if (!res.ok) throw new Error(`Importing ${filename} failed: ${res.summary.replace(/\n/g, "; ")}`);
         vscode.window.showInformationMessage(`PyRI: ${res.summary.split("\n")[0]} (${filename})`);
