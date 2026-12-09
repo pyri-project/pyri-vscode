@@ -299,6 +299,22 @@ def _post_changes(msg):
     js.window.pyriVSCodeHost.variableChanges(json.dumps(msg))
 
 
+def _forwarded_changes(c, change_types):
+    """A variable change as the extension host gets it. A rename (rename_variable) is the old name's file deleted and
+    the new name's added, which is how the extension shows it"""
+    change = {
+        "type": change_types.get(c.change_type, "reset"),
+        "device": c.device,
+        "name": c.name,
+        "tags": list(c.tags or []),
+        "updated_on": _time_ms(c.updated_on),
+        "configuration": getattr(c, "configuration", "") or "",
+    }
+    if change["type"] != "renamed":
+        return [change]
+    return [dict(change, type="deleted", name=getattr(c, "old_name", "") or ""), dict(change, type="added")]
+
+
 async def watch_variable_changes():
     """Forward the variable storage's changes to procedures and globals to the extension host
     (pyriVSCodeHost.variableChanges). Each message is {"reset": bool, "changes": [...]}: reset means reload
@@ -329,17 +345,7 @@ async def watch_variable_changes():
             _post_changes({"reset": True, "changes": []})
             while True:
                 res = await gen.AsyncNext(None, None)
-                changes = [
-                    {
-                        "type": change_types.get(c.change_type, "reset"),
-                        "device": c.device,
-                        "name": c.name,
-                        "tags": list(c.tags or []),
-                        "updated_on": _time_ms(c.updated_on),
-                        "configuration": getattr(c, "configuration", "") or "",
-                    }
-                    for c in res.changes
-                ]
+                changes = [x for c in res.changes for x in _forwarded_changes(c, change_types)]
                 reset = not res.complete or any(c["type"] == "reset" for c in changes)
                 if reset or changes:
                     _post_changes({"reset": reset, "changes": changes})
