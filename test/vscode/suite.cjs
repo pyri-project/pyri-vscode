@@ -153,6 +153,43 @@ async function run() {
         assert.equal((await ext.call("get_global", "greeting")).value, "set from VS Code");
         await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     });
+    // Globals → Export and Import in the mirrored panel save and open files through the host (VSCodeWebUIBrowser.save_file
+    // and open_file → the extension's file dialogs). The dialogs are replaced here; the bytes cross JS and Python both ways
+    await check("panel files: export and import through the host's file dialogs", async () => {
+        const saved = [];
+        const dialogs = ext.rt.fileDialogs;
+        ext.rt.fileDialogs = {
+            save: async (filename, data, mimeType) => { saved.push({ filename, data: Buffer.from(data), mimeType }); return true; },
+            open: async (accept) => ({ name: "vscode_xfer.json", data: new Uint8Array(saved[0].data), accept }),
+        };
+        try {
+            const res = await ext.rt.pyodide.runPythonAsync(`
+import json
+from pyri_vscode_host import bootstrap
+from pyri.webui_browser.variable_transfer_ui import export_file, import_file
+core = bootstrap.core
+db = core.device_manager.get_device_subscription("variable_storage").GetDefaultClient()
+data, info = await export_file(db, "globals", ["greeting"], "rr-json-b64")
+await core.save_file(info.filename, data, info.mime_type)
+name, data2 = await core.open_file(".json")
+r = await import_file(db, "globals", data2, name, "", "vscode_xfer_copy", overwrite=True)
+copied = (await db.async_getf_variable_value("globals", "vscode_xfer_copy", None)).data
+original = (await db.async_getf_variable_value("globals", "greeting", None)).data
+await db.async_delete_variable("globals", "vscode_xfer_copy", None)
+json.dumps({"ok": r.ok, "items": [(i.name, i.action) for i in r.items], "same": data2 == data,
+            "copied": copied == original})
+`);
+            const r = JSON.parse(res);
+            assert.equal(saved[0].filename, "greeting.json");
+            assert.equal(saved[0].mimeType, "application/json");
+            assert.equal(JSON.parse(saved[0].data.toString("utf-8"))["$type"], "string");
+            assert.ok(r.ok && r.same && r.copied, res);
+            assert.equal(r.items.length, 1);
+            assert.equal(r.items[0][0], "vscode_xfer_copy");
+        } finally {
+            ext.rt.fileDialogs = dialogs;
+        }
+    });
     // Changes made elsewhere (here through the bridge, without the tree commands or the pyri: file system) reach
     // the trees and the open editors through the variable storage's change notifications
     await check("trees and open editors follow changes made elsewhere", async () => {

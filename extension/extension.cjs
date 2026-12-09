@@ -6,6 +6,7 @@
 // - webview tabs that mirror the other PyRI panels (Jog, Program, Welcome, Cameras, Blockly...) with the DOM mirror.
 const vscode = require("vscode");
 const path = require("node:path");
+const os = require("node:os");
 const fs = require("node:fs/promises");
 const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
@@ -66,6 +67,11 @@ class PyriExtension {
                 const panelId = el.closest("[data-pyri-panel-id]")?.getAttribute("data-pyri-panel-id");
                 const view = panelId && this.panels.get(panelId);
                 return view?.panelMirror ? view.sendIslandFrame(id, bytes) : null;
+            };
+            // Files the panels save and open (Globals → Export and Import): VS Code's file dialogs
+            rt.fileDialogs = {
+                save: (filename, data, mimeType) => this.saveFileDialog(filename, data, mimeType),
+                open: (accept) => this.openFileDialog(accept),
             };
             rt.on("console", (level, text) => {
                 if (level === "error") this.log.error(text);
@@ -256,6 +262,38 @@ class PyriExtension {
         } catch (e) {
             this.log.warn(`Reading the configurations failed: ${e.message}`);
         }
+    }
+
+    // --- Files that the panels save and open
+
+    /** The folder the file dialogs start in: the first workspace folder, or the home folder */
+    _dialogFolder() {
+        return vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
+    }
+
+    async saveFileDialog(filename, data, mimeType) {
+        const ext = path.extname(filename).slice(1);
+        const uri = await vscode.window.showSaveDialog({
+            defaultUri: vscode.Uri.joinPath(this._dialogFolder(), filename),
+            filters: ext ? { [`${ext.toUpperCase()} files`]: [ext], "All files": ["*"] } : undefined,
+            title: "PyRI: Save",
+        });
+        if (!uri) return false;
+        await vscode.workspace.fs.writeFile(uri, data);
+        vscode.window.setStatusBarMessage(`PyRI: saved ${uri.fsPath}`, 5000);
+        return true;
+    }
+
+    async openFileDialog(accept) {
+        const exts = accept.split(",").map(s => s.trim()).filter(s => s.startsWith(".")).map(s => s.slice(1));
+        const uris = await vscode.window.showOpenDialog({
+            defaultUri: this._dialogFolder(),
+            canSelectMany: false,
+            filters: exts.length ? { "PyRI files": exts, "All files": ["*"] } : undefined,
+            title: "PyRI: Open",
+        });
+        if (!uris || uris.length === 0) return null;
+        return { name: path.basename(uris[0].path), data: await vscode.workspace.fs.readFile(uris[0]) };
     }
 
     // --- Panels (webview tabs mirroring the PyRI panels)
