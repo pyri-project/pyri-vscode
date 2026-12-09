@@ -98,6 +98,36 @@ assert.equal((await call("get_global", "greeting")).value, "hi from VS Code");
 await b.set_global("greeting", JSON.stringify("hello"));
 check("list/get/set_global");
 
+// set_global on the other simple types (pyri.util.simple_values, shared with the WebUI Globals editors)
+await rt.pyodide.runPythonAsync(`
+import numpy as np
+from RobotRaconteur.Client import RR, RRN
+from pyri.util.variable_storage import new_variable_definition
+from pyri_vscode_host.bridge import _client
+db = await _client("variable_storage")
+for name, dt, v in [("bridge_num", "double", np.array([1.0])), ("bridge_flag", "bool", np.array([False])),
+                    ("bridge_i16", "int16[]", np.array([1, 2], dtype=np.int16)),
+                    ("bridge_mat", "double[*]", np.zeros((2, 2)))]:
+    await db.async_add_variable3(new_variable_definition(RRN, db, "globals", name, dt, RR.VarValue(v, dt), []), True, None)
+`);
+try {
+  await b.set_global("bridge_num", JSON.stringify(2.5));
+  assert.equal((await call("get_global", "bridge_num")).value[0], 2.5);
+  await b.set_global("bridge_flag", JSON.stringify(true));
+  assert.equal((await call("get_global", "bridge_flag")).value[0], true);
+  await b.set_global("bridge_i16", JSON.stringify([3, -4]));
+  assert.deepEqual((await call("get_global", "bridge_i16")).value, [3, -4]);
+  await b.set_global("bridge_mat", JSON.stringify([[1, 2], [3, 4]]));
+  assert.deepEqual((await call("get_global", "bridge_mat")).value, [[1, 2], [3, 4]]);
+  await assert.rejects(b.set_global("bridge_i16", JSON.stringify([40000])), /out of range/);
+  check("set_global: number, bool, int16[], matrix, out of range");
+} finally {
+  await rt.pyodide.runPythonAsync(`
+for name in ("bridge_num", "bridge_flag", "bridge_i16", "bridge_mat"):
+    await db.async_delete_variable("globals", name, None)
+`);
+}
+
 // The update loop fills the devices states every 0.1 s
 let devs;
 for (let i = 0; i < 50; i++) { devs = await call("devices"); if (devs.connected && devs.devices.length) break;

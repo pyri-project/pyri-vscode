@@ -259,35 +259,18 @@ async def get_global(name):
     return json.dumps({"name": name, "datatype": info.datatype, "value": value})
 
 
-_NUMERIC = {
-    "double": "float64",
-    "single": "float32",
-    "int8": "int8",
-    "uint8": "uint8",
-    "int16": "int16",
-    "uint16": "uint16",
-    "int32": "int32",
-    "uint32": "uint32",
-    "int64": "int64",
-    "uint64": "uint64",
-}
-
-
 async def set_global(name, value_json):
-    """Set a global from JSON. Supports string, the numeric types and their arrays (the types the Globals panel
-    creates); other types are read-only here."""
-    import numpy as np
+    """Set a global from JSON: a string, a bool, a number, or a list (of lists, for a matrix) of them. Supports the
+    simple types (pyri.util.simple_values: string, bool, the numeric types, their arrays and matrices), as the WebUI's
+    Globals editors do; other types are read-only here."""
+    # Imported here: pyri-common comes from the server's browser wheels, and an older one doesn't have it
+    from pyri.util.simple_values import is_simple_datatype, parse_simple_value
 
     db = await _client("variable_storage")
     datatype = (await db.async_getf_variable_info("globals", name, None)).datatype
-    value = json.loads(value_json)
-    base = datatype.removesuffix("[]")
-    if datatype == "string":
-        rr_value = str(value)
-    elif base in _NUMERIC:
-        rr_value = np.array(value if datatype.endswith("[]") else [value], dtype=_NUMERIC[base])
-    else:
+    if not is_simple_datatype(datatype):
         raise Exception(f"Editing globals of type {datatype} isn't supported in VS Code yet")
+    rr_value = parse_simple_value(datatype, json.loads(value_json))
     await db.async_setf_variable_value("globals", name, RR.VarValue(rr_value, datatype), None)
 
 
