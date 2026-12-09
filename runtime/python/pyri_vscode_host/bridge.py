@@ -364,6 +364,10 @@ async def list_globals(show_quiet=False):
 # --- Importing and exporting globals as files (the variable storage's export_variables and import_variables)
 
 TOO_OLD = "The variable storage service is too old to import and export files: update PyRI"
+WHEELS_TOO_OLD = (
+    "The PyRI WebUI packages the server serves are too old for this extension: run pyri-webui-install (in a "
+    "development workspace, pyri-cli dev --dev-install-webui), restart the server, and reload the window"
+)
 
 
 async def _transfer_client():
@@ -390,7 +394,10 @@ def _format_json(f):
 async def globals_to_export(names_json="[]", bundles_json="[]"):
     """The names and datatypes of the globals to export: the named ones and the members of the named bundles (in
     order, each once), or every global if both are empty"""
-    from pyri.webui_browser.variable_rows import selected_variable_names
+    try:
+        from pyri.webui_browser.variable_rows import selected_variable_names
+    except ImportError:
+        raise Exception(WHEELS_TOO_OLD) from None
     from types import SimpleNamespace
 
     db = await _client("variable_storage")
@@ -415,7 +422,11 @@ async def variable_formats(datatypes_json="[]"):
 async def export_globals(names_json, format):
     """Export globals (names; [] for all) to a file: {filename, mime_type, data (Uint8Array)}, not JSON"""
     from pyodide.ffi import to_js
-    from pyri.webui_browser.variable_transfer_ui import export_file
+
+    try:
+        from pyri.webui_browser.variable_transfer_ui import export_file
+    except ImportError:
+        raise Exception(WHEELS_TOO_OLD) from None
 
     db = await _transfer_client()
     data, info = await export_file(db, "globals", json.loads(names_json), format)
@@ -431,8 +442,11 @@ async def import_globals(
     """Import globals from a file's bytes (a Uint8Array). options_json: {split, doc, tags, persistence,
     default_protection} (pyri.util.variable_files.import_options). Returns the VariableImportResult as JSON, with
     summary (the text for the user) and flags (what the service found in the file: map, needs_datatype, metadata)"""
-    from pyri.util.variable_files import import_options, import_summary, result_flags
-    from pyri.webui_browser.variable_transfer_ui import import_file
+    try:
+        from pyri.util.variable_files import import_options, import_summary, result_flags
+        from pyri.webui_browser.variable_transfer_ui import import_file
+    except ImportError:
+        raise Exception(WHEELS_TOO_OLD) from None
 
     db = await _transfer_client()
     b = data.to_bytes() if hasattr(data, "to_bytes") else bytes(data)
