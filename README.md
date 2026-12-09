@@ -9,14 +9,30 @@ No `.vsix` package yet; the extension runs from this folder.
 
 ## Features
 
-- A PyRI activity-bar container with native **Procedures**, **Globals**, **Devices** and **Panels** trees.
-  Procedures has New, Run, Copy, Rename, Delete and Stop All; Globals has Edit Value and Rename; Devices shows status icons and state
-  flags, updated every second.
+- A PyRI activity-bar container with native **Procedures**, **User Modules**, **Globals**, **Devices** and
+  **Panels** trees. Procedures has New, Run, Copy, Rename, Delete and Stop All, and lists the user modules'
+  procedures too (Run, and Open goes to their `def`); User Modules has New, Copy, Rename and Delete; Globals has Edit
+  Value and Rename; Devices shows status icons and state flags, updated every second.
 - **PyRI procedures open in a normal text editor** (`pyri:/procedures/<name>.py`), with Run and Stop All in the
   editor title. Saving writes to the variable storage. Sandbox functions get completion, hover and signature help.
 - **Blockly procedures open in a VS Code Blockly editor** (`pyri:/procedures/<name>.blockly`, a custom text editor
   with PyRI's blocks and toolbox from the server). Dirty state, Save, Revert and Undo are VS Code's own; Run saves
   first. The stored Blockly JSON is the same as the WebUI's.
+- **User modules open as Python files** (`pyri:/user_modules/<name>.py`). A user module is a Python file in the
+  variable storage (device `user_module`, tag `user_module:python`) that the sandbox loads for each run: unrestricted
+  Python, with `@sandbox_function` and `@procedure` functions (`from pyri.user_module import ...`), importing the
+  other modules with `from pyri_user_modules import other`. Its `@procedure` functions run as `module.name` (Run in
+  the Procedures tree, or Run in the module's editor title, which saves the modules first). Names are lowercase
+  letters, digits and `_`, starting with a letter and not ending with `_`. VS Code is the only editor of user modules;
+  the WebUI lists and runs their procedures.
+- **User module load errors are Problems**: the sandbox's `getf_user_module_diagnostics` (a module that fails to
+  load, or a name conflict) shows on the module's file, on the line of its traceback frame
+  (`File "<user_module name>", line N`), refreshed after every change to a module or procedure.
+- **Pylance for user modules**: the extension writes Python stubs to its global storage (`python-stubs/`:
+  `pyri/user_module/__init__.pyi`, the API from the server's pyri-common, and `pyri_user_modules/<name>.py` for each
+  module) and, with Pylance installed and the setting `pyri.pylance` on (default), adds that folder to
+  `python.analysis.extraPaths` and sets `python.analysis.supportAllPythonDocuments` (Pylance analyzes only `file:`
+  documents otherwise), in the workspace settings, or the user settings without a workspace.
 - **Globals open as JSON in a normal editor** (`pyri:/globals/<name>.json`). Saving sets the value (string and
   numeric types).
 - **Changes made anywhere show up**: the Procedures and Globals trees, and open procedure and global editors, follow
@@ -34,8 +50,8 @@ No `.vsix` package yet; the extension runs from this folder.
   `pixijs` (PyRI's own PixiJS image view).
 - The panels follow VS Code's **font size and color theme** (dark, light or high contrast).
 
-Settings: `pyri.serverUrl` (default `http://localhost:8000/`, a pyri-webui-server) and `pyri.cameraView`
-(`mjpeg` or `pixijs`; takes effect when the window reloads).
+Settings: `pyri.serverUrl` (default `http://localhost:8000/`, a pyri-webui-server), `pyri.cameraView`
+(`mjpeg` or `pixijs`; takes effect when the window reloads) and `pyri.pylance` (see above).
 
 ## How it works
 
@@ -66,7 +82,7 @@ Settings: `pyri.serverUrl` (default `http://localhost:8000/`, a pyri-webui-serve
   and the sandbox-function language features call `runtime/python/pyri_vscode_host/bridge.py`, a small Python API
   over the running core's service clients (procedures, globals, device states, run and stop, output).
 - **Following changes**: `bridge.watch_variable_changes` follows the variable storage's `getf_variable_changes`
-  generator (procedures and globals) and passes the changes to the extension, which refreshes the trees and fires
+  generator (procedures, user modules and globals) and passes the changes to the extension, which refreshes the trees and fires
   the `pyri:` file system's change events. A file's mtime is its variable's `updated_on` (read with
   `getf_variable`, together with the value), so VS Code reloads and detects save conflicts as for files on disk.
   With a variable storage that has no change notifications, the trees poll every 5 seconds instead.
@@ -117,8 +133,10 @@ EMFILE in its logs, raise `fs.inotify.max_user_instances`.
   forwarded port; the `pixijs` mode doesn't have that problem.
 - VS Code's undo in the Blockly editor reloads the whole workspace (the scroll position is lost). Blockly's own undo
   also works inside the editor, with a separate history.
-- Sandbox functions use the extension's own completion, hover and signature help, not Pylance: Pylance doesn't
-  analyze documents on a custom `pyri:` scheme.
+- Sandbox functions use the extension's own completion, hover and signature help (the list is reloaded after a user
+  module changes). Pylance analyzes `pyri:` documents only with `python.analysis.supportAllPythonDocuments` (set by
+  `pyri.pylance`); it then also analyzes procedures, where it doesn't know the sandbox functions (undefined names).
+  The Pylance part is not covered by the podman tests (no Pylance there).
 - In the podman tests, VS Code's window renderer sometimes crashes (code 133) during the "edit, save, reopen" check,
   about 1 run in 4. It's a native crash inside VS Code under Xvfb; rerunning passes.
 

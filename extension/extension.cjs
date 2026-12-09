@@ -288,7 +288,8 @@ class PyriExtension {
         if (!name) throw new Error("No user module selected");
         const doc = await vscode.workspace.openTextDocument(userModuleUri(name));
         const editor = await vscode.window.showTextDocument(doc, { preview: false });
-        const line = functionName ? doc.getText().split("\n").findIndex(l => new RegExp(`^\\s*(async\\s+)?def\\s+${functionName}\\s*\\(`).test(l)) : -1;
+        const def = new RegExp(`^\\s*(async\\s+)?def\\s+${functionName}\\s*\\(`);
+        const line = functionName ? doc.getText().split("\n").findIndex(l => def.test(l)) : -1;
         if (line >= 0) {
             editor.selection = new vscode.Selection(line, 0, line, 0);
             editor.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
@@ -1012,21 +1013,21 @@ function registerCommands(ext, context) {
     });
     cmd("pyri.runProcedure", async (arg) => {
         let name = procedureName(arg);
-        // From a user module's editor: one of its procedures
+        // From a user module's editor (its title's Run): one of the module's procedures
         const uri = arg instanceof vscode.Uri ? arg : typeof arg === "string" || arg?.name ? undefined
             : vscode.window.activeTextEditor?.document.uri;
-        const p = uri?.scheme === "pyri" ? parsePyriUri(uri) : null;
-        if (p?.kind === "user_modules") name = await pickModuleProcedure(ext, p.name);
-        if (!name) {
-            if (p?.kind === "user_modules") return undefined;
-            throw new Error("No procedure selected");
-        }
-        // Save first, so the sandbox runs what the editor shows. A module procedure: the user modules, which the
-        // sandbox loads for each run
-        const module = name.includes(".");
+        const fromModule = uri?.scheme === "pyri" && parsePyriUri(uri)?.kind === "user_modules";
+        if (!name) throw new Error("No procedure selected");
+        // Save first, so the sandbox runs what the editors show: the procedure, or for a module procedure the user
+        // modules, which the sandbox loads for each run
+        const module = fromModule || name.includes(".");
         for (const doc of vscode.workspace.textDocuments) {
             const d = doc.uri.scheme === "pyri" && doc.isDirty && parsePyriUri(doc.uri);
             if (d && (module ? d.kind === "user_modules" : d.kind === "procedures" && d.name === name)) await doc.save();
+        }
+        if (fromModule) {
+            name = await pickModuleProcedure(ext, name);
+            if (!name) return undefined;
         }
         return ext.runProcedure(name);
     });
