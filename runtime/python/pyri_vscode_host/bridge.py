@@ -5,6 +5,7 @@ None), and the async ones are Promises on the JS side."""
 
 import asyncio
 import json
+import re
 import traceback
 
 import js
@@ -123,12 +124,14 @@ async def copy_procedure(name, copy_name):
 
 
 async def rename_variable(device, name, new_name):
-    """Rename a procedure ("procedure") or global ("globals"). It stays the same variable (rename_variable keeps its
+    """Rename a procedure ("procedure"), user module ("user_module") or global ("globals"). It stays the same variable (rename_variable keeps its
     uid, tags and doc). A procedure's function is renamed too, so it still runs: that is a second change, right after
     the rename"""
     db = await _client("variable_storage")
     if device == "procedure":
         check_procedure_name(new_name)
+    elif device == USER_MODULE_DEVICE:
+        check_user_module_name(new_name)
     await db.async_rename_variable(device, name, new_name, None)
     if device == "procedure" and new_name != name:
         value = await db.async_getf_variable_value("procedure", new_name, None)
@@ -194,6 +197,112 @@ def close_panel(panel_id):
 def panel_closeable(panel_id):
     c = _core().layout.panel_configs.get(panel_id)
     return bool(c is not None and c.closeable)
+
+
+# --- User modules: Python files in the variable storage (device "user_module", tag "user_module:python"), loaded
+# by the sandbox. Their @procedure functions run as "module.name".
+
+USER_MODULE_DEVICE = "user_module"
+USER_MODULE_TAG = "user_module:python"
+# The same rule as pyri.sandbox.user_modules.is_valid_module_name (pyri-sandbox isn't in the browser wheels)
+_module_name_re = re.compile(r"[a-z][a-z0-9_]*")
+
+NEW_USER_MODULE_SOURCE = """from pyri.user_module import sandbox_function, procedure
+
+
+@procedure
+def hello():
+    print("Hello from a user module")
+"""
+
+
+def check_user_module_name(name):
+    if _module_name_re.fullmatch(name or "") is None or name.endswith("_"):
+        raise ValueError(
+            f'Invalid user module name "{name}": use a lowercase letter, then lowercase letters, digits and _, '
+            "not ending with _"
+        )
+
+
+async def list_user_modules():
+    db = await _client("variable_storage")
+    ret = [
+        {"name": info.name, "doc": info.doc, "tags": list(info.tags)}
+        for info in await db.async_query_variables_info(
+            json.dumps({"device": USER_MODULE_DEVICE, "tags": {"$in": [USER_MODULE_TAG]}}), None
+        )
+    ]
+    return json.dumps(sorted(ret, key=lambda m: m["name"]))
+
+
+async def new_user_module(name, src=None):
+    """A new user module, with a template if src is None"""
+    check_user_module_name(name)
+    db = await _client("variable_storage")
+    persistence, protection = _var_consts(db)
+    await db.async_add_variable3(
+        new_variable_definition(
+            RRN,
+            db,
+            USER_MODULE_DEVICE,
+            name,
+            "string",
+            RR.VarValue(NEW_USER_MODULE_SOURCE if src is None else src, "string"),
+            [USER_MODULE_TAG],
+            persistence=persistence["const"],
+            doc="User module",
+        ),
+        False,
+        None,
+    )
+
+
+async def set_user_module(name, src):
+    await (await _client("variable_storage")).async_setf_variable_value(
+        USER_MODULE_DEVICE, name, RR.VarValue(src, "string"), None
+    )
+
+
+async def copy_user_module(name, copy_name):
+    value = await (await _client("variable_storage")).async_getf_variable_value(USER_MODULE_DEVICE, name, None)
+    await new_user_module(copy_name, value.data)
+
+
+async def delete_user_module(name):
+    await (await _client("variable_storage")).async_delete_variable(USER_MODULE_DEVICE, name, None)
+
+
+async def _sandbox_list(function, default):
+    """A JSON list from the sandbox (getf_procedures, getf_user_module_diagnostics), or default with a sandbox that
+    doesn't have it (older than user modules)"""
+    sandbox = await _client("sandbox")
+    if not hasattr(sandbox, "async_" + function):
+        return default
+    return await getattr(sandbox, "async_" + function)(None)
+
+
+async def module_procedures():
+    """The user modules' procedures, from the sandbox: [{name ("module.procedure"), kind "module", module,
+    parameters, doc}]"""
+    procedures = json.loads(await _sandbox_list("getf_procedures", "[]"))
+    return json.dumps([p for p in procedures if p.get("kind") == "module"])
+
+
+async def user_module_diagnostics():
+    """The sandbox's messages about user modules that failed to load and name conflicts: a list of strings"""
+    return await _sandbox_list("getf_user_module_diagnostics", "[]")
+
+
+def user_module_api_source():
+    """The source of pyri.user_module (pyri-common, from the server's browser wheels), for the Python stubs that
+    Pylance uses. None with a pyri-common that doesn't have it."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("pyri.user_module")
+    if spec is None or not spec.origin:
+        return None
+    with open(spec.origin) as f:
+        return f.read()
 
 
 # --- Globals
@@ -287,10 +396,10 @@ def _time_ms(t):
 
 
 async def read_variable(device, name):
-    """A procedure ("procedure") or global ("globals") with its datatype, tags, updated_on and uid, read in one call so
+    """A procedure ("procedure"), user module ("user_module") or global ("globals") with its datatype, tags, updated_on and uid, read in one call so
     that the value and its time match"""
     v = await (await _client("variable_storage")).async_getf_variable(device, name, None)
-    value = v.value.data if device == "procedure" else _plain(v.value.data)
+    value = v.value.data if device in ("procedure", USER_MODULE_DEVICE) else _plain(v.value.data)
     return json.dumps(
         {
             "value": value,
@@ -302,8 +411,8 @@ async def read_variable(device, name):
     )
 
 
-# The changes the extension follows: procedures and globals
-_WATCH_FILTER = json.dumps({"device": {"$in": ["procedure", "globals"]}})
+# The changes the extension follows: procedures, user modules and globals
+_WATCH_FILTER = json.dumps({"device": {"$in": ["procedure", "user_module", "globals"]}})
 _watching = False
 
 
@@ -328,7 +437,7 @@ def _forwarded_changes(c, change_types):
 
 
 async def watch_variable_changes():
-    """Forward the variable storage's changes to procedures and globals to the extension host
+    """Forward the variable storage's changes to procedures, user modules and globals to the extension host
     (pyriVSCodeHost.variableChanges). Each message is {"reset": bool, "changes": [...]}: reset means reload
     everything (the follow started or restarted, the follow fell behind, or a device was reset). A variable storage
     without change notifications gets {"supported": false}, once, and the extension keeps polling."""

@@ -1,4 +1,4 @@
-// Step 3 check: the bridge API against the stack (the calls the VS Code views will make)
+// Step 3 check: the bridge API against the stack (the calls the VS Code views make)
 import assert from "node:assert/strict";
 import { PyriRuntime } from "../runtime/pyri_runtime.mjs";
 
@@ -90,6 +90,46 @@ assert.ok(!procs.some(p => p.name.startsWith(name)));
 await waitFor(() => messages.flatMap(m => m.changes ?? []).some(c => c.name === name && c.type === "deleted"),
               "the deleted change");
 check("copy/delete_procedure");
+
+// User modules: a Python file in the variable storage (device user_module), with @procedure functions that run as
+// module.name. The sandbox loads them, and reports the ones that fail to load.
+const mod = `bridge_mod_${Date.now() % 100000}`;
+await b.new_user_module(mod);
+assert.ok((await call("list_user_modules")).some(m => m.name === mod));
+const mv = await call("read_variable", "user_module", mod);
+assert.match(mv.value, /^from pyri\.user_module import sandbox_function, procedure\n/);
+assert.deepEqual(mv.tags, ["user_module:python"]);
+assert.ok((await call("module_procedures")).some(p => p.name === `${mod}.hello` && p.module === mod));
+const modRun = await call("run_procedure", `${mod}.hello`);
+assert.ok(modRun.ok, JSON.stringify(modRun));
+assert.deepEqual(modRun.printed, ["Hello from a user module"]);
+await waitFor(() => messages.flatMap(m => m.changes ?? []).some(c => c.device === "user_module" && c.name === mod),
+              "the user module change");
+check("new/list/read user module, module_procedures, run a module procedure, its change");
+
+await b.set_user_module(mod, "from pyri.user_module import procedure\n\n\nx = undefined_name\n");
+const diags = await call("user_module_diagnostics");
+const diag = diags.find(d => d.startsWith(`User module "${mod}" failed to load`));
+assert.ok(diag, JSON.stringify(diags));
+assert.match(diag, new RegExp(`File "<user_module ${mod}>", line 4`));
+assert.match(diag, /NameError: name 'undefined_name' is not defined/);
+assert.ok(!(await call("module_procedures")).some(p => p.module === mod));
+await b.set_user_module(mod, (await call("read_variable", "user_module", mod)).value.replace("x = undefined_name", "x = 1"));
+assert.ok(!(await call("user_module_diagnostics")).some(d => d.includes(`"${mod}"`)));
+check("user_module_diagnostics");
+
+await assert.rejects(b.rename_variable("user_module", mod, "Bad_Name"), /Invalid user module name/);
+await assert.rejects(b.new_user_module("ends_with_"), /Invalid user module name/);
+const uid = (await call("read_variable", "user_module", mod)).uid;
+await b.rename_variable("user_module", mod, `${mod}_renamed`);
+assert.equal((await call("read_variable", "user_module", `${mod}_renamed`)).uid, uid);
+await b.copy_user_module(`${mod}_renamed`, `${mod}_copy`);
+assert.match((await call("read_variable", "user_module", `${mod}_copy`)).value, /x = 1/);
+await b.delete_user_module(`${mod}_renamed`);
+await b.delete_user_module(`${mod}_copy`);
+assert.ok(!(await call("list_user_modules")).some(m => m.name.startsWith(mod)));
+assert.match(b.user_module_api_source(), /def procedure\(/);
+check("rename/copy/delete user module, names checked, user_module_api_source");
 
 let globals = (await call("list_globals")).filter(g => g.type === "global");
 assert.deepEqual(globals.find(g => g.name === "greeting")?.value, "hello", JSON.stringify(globals));
