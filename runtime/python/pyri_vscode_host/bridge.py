@@ -12,6 +12,7 @@ from RobotRaconteur.Client import RRN, RR
 from pyri.util.robotraconteur import robotraconteur_data_to_plain
 
 from . import bootstrap
+from .procedure_source import check_procedure_name, rename_in_procedure_source
 from pyri.util.variable_storage import new_variable_definition
 
 
@@ -96,14 +97,25 @@ async def new_procedure(name, kind):
 
 
 async def copy_procedure(name, copy_name):
+    """Copy a procedure (value, tags and doc), with its function renamed to copy_name, so the copy runs"""
+    check_procedure_name(copy_name)
     db = await _client("variable_storage")
     persistence, protection = _var_consts(db)
     value = await db.async_getf_variable_value("procedure", name, None)
     tags = await db.async_getf_variable_tags("procedure", name, None)
     doc = await db.async_getf_variable_doc("procedure", name, None)
+    src = rename_in_procedure_source(value.data, list(tags or []), name, copy_name)
     await db.async_add_variable3(
         new_variable_definition(
-            RRN, db, "procedure", copy_name, "string", value, tags, persistence=persistence["const"], doc=doc
+            RRN,
+            db,
+            "procedure",
+            copy_name,
+            "string",
+            RR.VarValue(src, "string"),
+            tags,
+            persistence=persistence["const"],
+            doc=doc,
         ),
         False,
         None,
