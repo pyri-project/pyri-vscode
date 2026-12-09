@@ -361,6 +361,101 @@ async def list_globals(show_quiet=False):
     return json.dumps(ret)
 
 
+# --- Importing and exporting globals as files (the variable storage's export_variables and import_variables)
+
+TOO_OLD = "The variable storage service is too old to import and export files: update PyRI"
+
+
+async def _transfer_client():
+    db = await _client("variable_storage")
+    if not hasattr(db, "async_export_variables"):
+        raise Exception(TOO_OLD)
+    return db
+
+
+def _format_json(f):
+    return {
+        "format": f.format,
+        "display_name": f.display_name,
+        "extensions": list(f.extensions),
+        "mime_type": f.mime_type,
+        "can_import": bool(f.can_import),
+        "can_export": bool(f.can_export),
+        "multiple": bool(f.multiple),
+        "needs_datatype": bool(f.needs_datatype),
+        "import_datatypes": list(f.import_datatypes),
+    }
+
+
+async def globals_to_export(names_json="[]", bundles_json="[]"):
+    """The names and datatypes of the globals to export: the named ones and the members of the named bundles (in
+    order, each once), or every global if both are empty"""
+    from pyri.webui_browser.variable_rows import selected_variable_names
+    from types import SimpleNamespace
+
+    db = await _client("variable_storage")
+    infos = list(await db.async_query_variables_info(json.dumps({"device": "globals"}), None))
+    names, bundles = json.loads(names_json), json.loads(bundles_json)
+    if names or bundles:
+        rows = [SimpleNamespace(row_kind="bundle", variable_name=b) for b in bundles]
+        rows += [SimpleNamespace(row_kind="variable", variable_name=n) for n in names]
+        selected = selected_variable_names(rows, infos)
+    else:
+        selected = [i.name for i in infos]
+    by_name = {i.name: i for i in infos}
+    return json.dumps([{"name": n, "datatype": by_name[n].datatype} for n in selected if n in by_name])
+
+
+async def variable_formats(datatypes_json="[]"):
+    """The file formats (VariableFormatInfo as JSON). With datatypes, only those that can export all of them"""
+    db = await _transfer_client()
+    return json.dumps([_format_json(f) for f in await db.async_getf_variable_formats(json.loads(datatypes_json), None)])
+
+
+async def export_globals(names_json, format):
+    """Export globals (names; [] for all) to a file: {filename, mime_type, data (Uint8Array)}, not JSON"""
+    from pyodide.ffi import to_js
+    from pyri.webui_browser.variable_transfer_ui import export_file
+
+    db = await _transfer_client()
+    data, info = await export_file(db, "globals", json.loads(names_json), format)
+    return to_js(
+        {"filename": info.filename, "mime_type": info.mime_type, "format": info.format, "data": to_js(data)},
+        dict_converter=js.Object.fromEntries,
+    )
+
+
+async def import_globals(data, filename, format="", name="", datatype="", overwrite=False, dry_run=True):
+    """Import globals from a file's bytes (a Uint8Array). Returns the VariableImportResult as JSON, with summary
+    (the text for the user)"""
+    from pyri.util.variable_files import import_summary
+    from pyri.webui_browser.variable_transfer_ui import import_file
+
+    db = await _transfer_client()
+    b = data.to_bytes() if hasattr(data, "to_bytes") else bytes(data)
+    res = await import_file(
+        db, "globals", b, str(filename), format or "", name or "", datatype or "", (), bool(overwrite), bool(dry_run)
+    )
+    return json.dumps(
+        {
+            "ok": bool(res.ok),
+            "dry_run": bool(res.dry_run),
+            "format": res.format,
+            "items": [
+                {
+                    "name": i.name,
+                    "action": i.action,
+                    "datatype": i.datatype,
+                    "message": i.message,
+                    "exists": bool(i.exists),
+                }
+                for i in res.items
+            ],
+            "summary": import_summary(res),
+        }
+    )
+
+
 async def get_global(name):
     db = await _client("variable_storage")
     info = await db.async_getf_variable_info("globals", name, None)

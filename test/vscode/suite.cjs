@@ -160,7 +160,14 @@ async function run() {
         const dialogs = ext.rt.fileDialogs;
         ext.rt.fileDialogs = {
             save: async (filename, data, mimeType) => { saved.push({ filename, data: Buffer.from(data), mimeType }); return true; },
-            open: async (accept) => ({ name: "vscode_xfer.json", data: new Uint8Array(saved[0].data), accept }),
+            open: dialogs.open,
+        };
+        // The real open path (workspace.fs gives a Buffer), with only the dialog stubbed
+        const showOpen = vscode.window.showOpenDialog;
+        vscode.window.showOpenDialog = async () => {
+            const f = path.join(out, "vscode_xfer.json");
+            fs.writeFileSync(f, saved[0].data);
+            return [vscode.Uri.file(f)];
         };
         try {
             const res = await ext.rt.pyodide.runPythonAsync(`
@@ -188,6 +195,64 @@ json.dumps({"ok": r.ok, "items": [(i.name, i.action) for i in r.items], "same": 
             assert.equal(r.items[0][0], "vscode_xfer_copy");
         } finally {
             ext.rt.fileDialogs = dialogs;
+            vscode.window.showOpenDialog = showOpen;
+        }
+    });
+    await check("Globals tree export and import commands", async () => {
+        const top = await ext.globalsTree.getChildren();
+        const greeting = top.find(x => x.name === "greeting");
+        const bundle = top.find(x => x.type === "bundle" && x.name === "vscode_capture");
+        // One global, from its item's menu (clicked item, selection)
+        const one = vscode.Uri.file(path.join(out, "vscode_export_greeting.json"));
+        assert.ok(await vscode.commands.executeCommand("pyri.exportGlobals", greeting, [greeting],
+                                                       { uri: one, format: "rr-json" }));
+        const doc = JSON.parse(fs.readFileSync(one.fsPath, "utf-8"));
+        assert.equal(doc["$type"], "string");
+        assert.equal(doc["$pyri-variable"].name, "greeting");
+        // A global and a bundle selected together: the bundle brings its members
+        const many = vscode.Uri.file(path.join(out, "vscode_export_many.json"));
+        await vscode.commands.executeCommand("pyri.exportGlobals", greeting, [greeting, bundle],
+                                             { uri: many, format: "rr-json-b64" });
+        const map = JSON.parse(fs.readFileSync(many.fsPath, "utf-8"));
+        assert.equal(map["$type"], "varvalue{string}");
+        assert.deepEqual(Object.keys(map["$value"]).sort(), ["greeting", "vscode_capture", "vscode_capture_state"]);
+
+        try {
+            // Import under a new name; then again without overwrite (skipped), then with
+            let r = await vscode.commands.executeCommand("pyri.importGlobals", one,
+                                                         { name: "vscode_imported", overwrite: false, confirmed: true });
+            assert.ok(r?.ok, JSON.stringify(r));
+            assert.deepEqual(r.items.map(i => [i.name, i.action]), [["vscode_imported", "add"]]);
+            assert.equal((await ext.call("get_global", "vscode_imported")).value, doc["$value"]);
+            await until(async () => (await ext.globalsTree.getChildren()).some(g => g.name === "vscode_imported"),
+                        15000, "the Globals tree shows the import");
+            await ext.call("set_global", "vscode_imported", JSON.stringify("changed"));
+            r = await vscode.commands.executeCommand("pyri.importGlobals", one,
+                                                     { name: "vscode_imported", overwrite: false, confirmed: true });
+            assert.equal(r.items[0].action, "skip");
+            r = await vscode.commands.executeCommand("pyri.importGlobals", one,
+                                                     { name: "vscode_imported", overwrite: true, confirmed: true });
+            assert.equal(r.items[0].action, "overwrite");
+            assert.equal((await ext.call("get_global", "vscode_imported")).value, doc["$value"]);
+            // A txt file needs the type
+            const txt = vscode.Uri.file(path.join(out, "vscode_number.txt"));
+            fs.writeFileSync(txt.fsPath, "2.5\n");
+            r = await vscode.commands.executeCommand("pyri.importGlobals", txt,
+                                                     { name: "vscode_number", datatype: "double", overwrite: false, confirmed: true });
+            assert.ok(r?.ok, JSON.stringify(r));
+            const v = (await ext.call("get_global", "vscode_number")).value;
+            assert.equal(Array.isArray(v) ? v[0] : v, 2.5);
+        } finally {
+            await ext.rt.pyodide.runPythonAsync(`
+from pyri_vscode_host import bootstrap
+db = bootstrap.core.device_manager.get_device_subscription("variable_storage").GetDefaultClient()
+for n in ("vscode_imported", "vscode_number"):
+    try:
+        await db.async_delete_variable("globals", n, None)
+    except Exception:
+        pass
+`);
+            await ext.globalsTree.refresh();
         }
     });
     // Changes made elsewhere (here through the bridge, without the tree commands or the pyri: file system) reach

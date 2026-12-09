@@ -293,7 +293,9 @@ class PyriExtension {
             title: "PyRI: Open",
         });
         if (!uris || uris.length === 0) return null;
-        return { name: path.basename(uris[0].path), data: await vscode.workspace.fs.readFile(uris[0]) };
+        // A plain Uint8Array: Pyodide can't convert Node's Buffer subclass
+        const buf = await vscode.workspace.fs.readFile(uris[0]);
+        return { name: path.basename(uris[0].path), data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
     }
 
     // --- Panels (webview tabs mirroring the PyRI panels)
@@ -977,7 +979,9 @@ function registerTrees(ext, context) {
     for (const [id, tree] of [["pyri.procedures", ext.proceduresTree], ["pyri.userModules", ext.userModulesTree],
                               ["pyri.globals", ext.globalsTree],
                               ["pyri.devices", ext.devicesTree], ["pyri.panels", ext.panelsTree]]) {
-        context.subscriptions.push(vscode.window.createTreeView(id, { treeDataProvider: tree }));
+        // Globals: several can be selected, to export them together
+        context.subscriptions.push(vscode.window.createTreeView(id, { treeDataProvider: tree,
+                                                                      canSelectMany: id === "pyri.globals" }));
     }
 }
 
@@ -1096,6 +1100,8 @@ function registerCommands(ext, context) {
         await ext.proceduresTree.refresh();
     });
     cmd("pyri.renameGlobal", async (arg, newName) => {
+        // From the tree's menu, the second argument is the selection (canSelectMany), not a name
+        if (typeof newName !== "string") newName = undefined;
         const name = arg?.name ?? arg;
         if (!name) throw new Error("No global selected");
         newName ??= await vscode.window.showInputBox({ prompt: `Rename global ${name} to`, value: name,
@@ -1103,6 +1109,124 @@ function registerCommands(ext, context) {
         if (!newName || newName === name) return;
         await renameFile(globalUri(name), globalUri(newName));
         await ext.globalsTree.refresh();
+    });
+    // Globals as files: the variable storage converts (its format plugins), the files go through workspace.fs
+    // From a tree item's menu: (clicked item, selected items); from the view's title: no arguments (all globals).
+    // options (for tests and scripts): { uri, format }
+    cmd("pyri.exportGlobals", async (node, selected, options = {}) => {
+        const items = Array.isArray(selected) && selected.length ? selected : (node?.type ? [node] : []);
+        const names = items.filter(i => i.type === "global").map(i => i.name);
+        const bundles = items.filter(i => i.type === "bundle").map(i => i.name);
+        const all = items.length === 0;
+        const list = await ext.call("globals_to_export", JSON.stringify(names), JSON.stringify(bundles));
+        if (!list.length) {
+            vscode.window.showInformationMessage("PyRI: there are no globals to export");
+            return undefined;
+        }
+        const datatypes = [...new Set(list.map(g => g.datatype))];
+        const formats = (await ext.call("variable_formats", JSON.stringify(datatypes)))
+            .filter(f => f.can_export && (list.length === 1 || f.multiple));
+        if (!formats.length) throw new Error("No file format can hold these globals together: export them one at a time");
+        let format = options.format;
+        if (!format) {
+            const picks = formats.map(f => ({ label: f.display_name, description: f.extensions.join(" "), format: f.format }));
+            picks.sort((a, b) => (b.format === "rr-json") - (a.format === "rr-json"));
+            const what = all ? "all globals" : list.length === 1 ? list[0].name : `${list.length} globals`;
+            format = picks.length === 1 ? picks[0].format
+                : (await vscode.window.showQuickPick(picks, { placeHolder: `Export ${what} as` }))?.format;
+            if (!format) return undefined;
+        }
+        const file = await ext.call("export_globals", JSON.stringify(all ? [] : list.map(g => g.name)), format);
+        let uri = options.uri;
+        if (!uri) {
+            const ext_ = path.extname(file.filename).slice(1);
+            uri = await vscode.window.showSaveDialog({
+                defaultUri: vscode.Uri.joinPath(ext._dialogFolder(), file.filename),
+                filters: ext_ ? { [`${ext_.toUpperCase()} files`]: [ext_], "All files": ["*"] } : undefined,
+                title: "PyRI: Export Globals",
+            });
+            if (!uri) return undefined;
+        }
+        await vscode.workspace.fs.writeFile(uri, file.data);
+        vscode.window.setStatusBarMessage(`PyRI: exported ${list.length} global${list.length === 1 ? "" : "s"} to ${path.basename(uri.path)}`, 5000);
+        return uri;
+    });
+    // options (for tests and scripts): { format, name, datatype, overwrite, confirmed }. Returns the import's result
+    cmd("pyri.importGlobals", async (uri, options = {}) => {
+        if (!(uri instanceof vscode.Uri)) uri = undefined;
+        const formats = (await ext.call("variable_formats", "[]")).filter(f => f.can_import);
+        if (!uri) {
+            const exts = [...new Set(formats.flatMap(f => f.extensions.map(e => e.slice(1))))];
+            const uris = await vscode.window.showOpenDialog({
+                defaultUri: ext._dialogFolder(), canSelectMany: false, title: "PyRI: Import Globals",
+                filters: { "PyRI variable files": exts, "All files": ["*"] },
+            });
+            if (!uris?.length) return undefined;
+            uri = uris[0];
+        }
+        const buf = await vscode.workspace.fs.readFile(uri);
+        const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        const filename = path.basename(uri.path);
+        const extension = path.extname(filename).toLowerCase();
+        let format = options.format ?? formats.find(f => f.extensions.map(e => e.toLowerCase()).includes(extension))?.format;
+        if (!format) {
+            format = (await vscode.window.showQuickPick(
+                formats.map(f => ({ label: f.display_name, description: f.extensions.join(" "), format: f.format })),
+                { placeHolder: `The format of ${filename}` }))?.format;
+            if (!format) return undefined;
+        }
+        const info = formats.find(f => f.format === format);
+        if (!info) throw new Error(`Unknown format ${format}`);
+        let datatype = options.datatype ?? "";
+        if (info.needs_datatype && !datatype) {
+            datatype = await vscode.window.showQuickPick(info.import_datatypes,
+                { placeHolder: `The data type of ${filename} (${info.display_name} files don't say)` });
+            if (!datatype) return undefined;
+        }
+        let name = options.name ?? "";
+        let overwrite = options.overwrite ?? false;
+        const check = () => ext.call("import_globals", data, filename, format, name, datatype, overwrite, true);
+        let res = await check();
+        // A file of one variable: confirm its name
+        if (options.name === undefined && res.items.length === 1) {
+            const n = await vscode.window.showInputBox({ prompt: `Import ${filename} as global`,
+                                                         value: res.items[0].name, validateInput: validName });
+            if (!n) return undefined;
+            if (n !== res.items[0].name) {
+                name = n;
+                res = await check();
+            }
+        }
+        // Globals that exist: skip or replace
+        if (options.overwrite === undefined && res.items.some(i => i.exists)) {
+            const existing = res.items.filter(i => i.exists).map(i => i.name);
+            const pick = await vscode.window.showQuickPick(
+                [{ label: "Skip", description: "Keep the globals that exist", overwrite: false },
+                 { label: "Replace", description: "Replace them with the file's", overwrite: true }],
+                { placeHolder: `${existing.length === 1 ? existing[0] + " exists" : existing.length + " globals exist"}` });
+            if (!pick) return undefined;
+            if (pick.overwrite) {
+                overwrite = true;
+                res = await check();
+            }
+        }
+        if (!res.ok) throw new Error(`Can't import ${filename}: ${res.summary.replace(/\n/g, "; ")}`);
+        if (!res.items.some(i => i.action === "add" || i.action === "overwrite")) {
+            vscode.window.showInformationMessage(`PyRI: nothing to import from ${filename}: ${res.summary.replace(/\n/g, "; ")}`);
+            return res;
+        }
+        if (options.confirmed !== true) {
+            const ok = await vscode.window.showInformationMessage(`Import globals from ${filename}?`,
+                { modal: true, detail: res.summary }, "Import");
+            if (ok !== "Import") return undefined;
+        }
+        res = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `PyRI: importing ${filename}` },
+            () => ext.call("import_globals", data, filename, format, name, datatype, overwrite, false));
+        await ext.globalsTree.refresh();
+        if (!res.ok) throw new Error(`Importing ${filename} failed: ${res.summary.replace(/\n/g, "; ")}`);
+        vscode.window.showInformationMessage(`PyRI: ${res.summary.split("\n")[0]} (${filename})`);
+        return res;
     });
     cmd("pyri.deleteProcedure", async (arg, confirmed) => {
         const name = procedureName(arg);
