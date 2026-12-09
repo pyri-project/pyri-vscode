@@ -12,7 +12,7 @@ No `.vsix` package yet; the extension runs from this folder.
 - A PyRI activity-bar container with native **Procedures**, **User Modules**, **Globals**, **Devices** and
   **Panels** trees. Procedures has New, Run, Copy, Rename, Delete and Stop All, and lists the user modules'
   procedures too (Run, and Open goes to their `def`); User Modules has New, Copy, Rename and Delete; Globals has Edit
-  Value and Rename; Devices shows status icons and state flags, updated every second.
+  Value, Rename, Import and Export; Devices shows status icons and state flags, updated every second.
 - **PyRI procedures open in a normal text editor** (`pyri:/procedures/<name>.py`), with Run and Stop All in the
   editor title. Saving writes to the variable storage. Sandbox functions get completion, hover and signature help.
 - **Blockly procedures open in a VS Code Blockly editor** (`pyri:/procedures/<name>.blockly`, a custom text editor
@@ -36,6 +36,14 @@ No `.vsix` package yet; the extension runs from this folder.
   documents otherwise), in the workspace settings, or the user settings without a workspace.
 - **Globals open as JSON in a normal editor** (`pyri:/globals/<name>.json`). Saving sets the value (string and
   numeric types).
+- **Globals import and export files**: Export from the Globals title bar (all globals) or a global's or bundle's
+  menu (the selected ones; select several with Ctrl/Shift), Import from the title bar. Formats come from the
+  variable storage's format plugins: Robot Raconteur JSON (numbers as JSON, or exact as `$b64value`), txt and csv
+  (these ask for the type), and any a plugin adds. Import checks the file first, asks for the name (one global) and
+  whether to replace globals that exist, and shows what it will do before it changes anything. Files from other
+  Robot Raconteur programs import too: plain JSON asks for the type, a map of values asks whether to make one global
+  per entry, and a file without PyRI's details asks for the documentation, tags, persistence and protection. The WebUI Globals
+  panel's Import and Export buttons work too, through VS Code's file dialogs.
 - **Changes made anywhere show up**: the Procedures and Globals trees, and open procedure and global editors, follow
   changes made in the WebUI, by scripts or procedures, or by another VS Code. An open editor without unsaved edits
   reloads; one with unsaved edits refuses to save over the newer version (VS Code's "file is newer" conflict).

@@ -18,7 +18,7 @@ pod=pyri-vscode-stack
 out=/tmp/pyri-vscode-stack-logs
 
 PACKAGES="pyri-common pyri-variable-storage pyri-device-manager pyri-devices-states pyri-sandbox pyri-program-master
-pyri-robotics pyri-vision pyri-core pyri-webui-resources pyri-webui-server pyri-integration-tests"
+pyri-robotics pyri-vision pyri-core pyri-webui-resources pyri-webui-server pyri-integration-tests robotraconteur_json_python"
 
 # The folder of a package: in one of the multi-package repositories (pyri-core, pyri-robotics, pyri-vision), or a
 # repository of its own (pyri-integration-tests), as in pyri-integration-tests/podman/run_tests.sh

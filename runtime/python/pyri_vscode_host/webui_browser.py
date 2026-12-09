@@ -40,6 +40,19 @@ class VSCodeWebUIBrowser(PyriWebUIBrowser):
         self._vscode.openProcedure(procedure_name, procedure_type)
         return True
 
+    async def save_file(self, filename, data, mime_type="application/octet-stream"):
+        # The extension's save dialog (window.pyriVSCodeHost.saveFile): a file in the workspace or anywhere
+        from pyodide.ffi import to_js
+
+        return bool(await self._vscode.saveFile(filename, to_js(bytes(data)), mime_type))
+
+    async def open_file(self, accept=""):
+        # The extension's open dialog (window.pyriVSCodeHost.openFile): {name, data} or null
+        res = await self._vscode.openFile(accept or "")
+        if res is None or getattr(res, "data", None) is None:
+            return None
+        return str(res.name), res.data.to_bytes()
+
 
 def create(loop, config):
     return VSCodeWebUIBrowser(loop, config, js.window.pyriVSCodeHost)

@@ -171,6 +171,18 @@
         "category": "PyRI"
       },
       {
+        "command": "pyri.exportGlobals",
+        "title": "Export Globals...",
+        "category": "PyRI",
+        "icon": "$(export)"
+      },
+      {
+        "command": "pyri.importGlobals",
+        "title": "Import Globals...",
+        "category": "PyRI",
+        "icon": "$(cloud-download)"
+      },
+      {
         "command": "pyri.selectConfiguration",
         "title": "Select Configuration...",
         "category": "PyRI",
@@ -215,6 +227,16 @@
           "command": "pyri.toggleShowQuiet",
           "when": "view == pyri.globals",
           "group": "navigation@1"
+        },
+        {
+          "command": "pyri.importGlobals",
+          "when": "view == pyri.globals",
+          "group": "navigation@2"
+        },
+        {
+          "command": "pyri.exportGlobals",
+          "when": "view == pyri.globals",
+          "group": "navigation@3"
         },
         {
           "command": "pyri.refresh",
@@ -287,6 +309,11 @@
           "command": "pyri.renameGlobal",
           "when": "viewItem == pyriGlobal",
           "group": "2_edit@1"
+        },
+        {
+          "command": "pyri.exportGlobals",
+          "when": "viewItem =~ /^pyri(Global|Bundle)$/",
+          "group": "3_transfer@1"
         }
       ],
       "editor/title": [

@@ -72,6 +72,12 @@ export class PyriRuntime extends EventEmitter {
             output: (json) => this.emit("output", JSON.parse(json)),
             variableChanges: (json) => this.emit("variableChanges", JSON.parse(json)),
             openProcedure: (name, kind) => this.emit("openProcedure", name, kind ?? "pyri"),
+            // VSCodeWebUIBrowser.save_file and open_file: the host's file dialogs (fileDialogs, set by the
+            // extension). saveFile resolves to true if saved; openFile to {name, data: Uint8Array} or null
+            saveFile: (filename, data, mimeType) => this.fileDialogs
+                ? this.fileDialogs.save(String(filename), new Uint8Array(data), String(mimeType ?? ""))
+                : Promise.resolve(false),
+            openFile: (accept) => this.fileDialogs ? this.fileDialogs.open(String(accept ?? "")) : Promise.resolve(null),
             // VSCodeWebUIBrowser.hide_loading_screen and show_error
             loaded: () => { this.loaded = true; this.emit("loaded"); },
             showError: (title, details, message) => this.emit("loadError", {
