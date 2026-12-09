@@ -1,10 +1,12 @@
 // PyRI for VS Code. One shared runtime (runtime/pyri_runtime.mjs: Pyodide + jsdom running the
 // PyRI WebUI) in the extension host, shown through:
-// - native views: Procedures, Globals, Devices and Panels trees, status bar, "PyRI" Output channel;
-// - normal editors: pyri:/procedures/<name>.py and pyri:/globals/<name>.json (FileSystemProvider);
+// - native views: Procedures, User Modules, Globals, Devices and Panels trees, status bar, "PyRI" Output channel;
+// - normal editors: pyri:/procedures/<name>.py, pyri:/user_modules/<name>.py and pyri:/globals/<name>.json
+//   (FileSystemProvider), with the sandbox's user module load errors as Problems;
 // - webview tabs that mirror the other PyRI panels (Jog, Program, Welcome, Cameras, Blockly...) with the DOM mirror.
 const vscode = require("vscode");
 const path = require("node:path");
+const fs = require("node:fs/promises");
 const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 
@@ -32,7 +34,11 @@ class PyriExtension {
         // True when the variable storage sends change notifications: the procedures and globals trees then
         // refresh on changes instead of polling
         this.changeNotifications = false;
-        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus, this.configStatus);
+        // The sandbox's messages about user modules that failed to load, on the module files
+        this.diagnostics = vscode.languages.createDiagnosticCollection("pyri");
+        this.userModuleMessages = [];
+        context.subscriptions.push(this.output, this.log, this.status, this.stopStatus, this.configStatus,
+                                   this.diagnostics);
         this.ready = this._start();
     }
 
@@ -97,7 +103,8 @@ class PyriExtension {
             this.stopStatus.show();
             this.configStatus.command = "pyri.selectConfiguration";
             this.updateConfigurationStatus();
-            this.loadSandboxFunctions().catch(e => this.log.warn(`Sandbox functions: ${e.message}`));
+            this.registerSandboxFunctionProviders();
+            this.userModulesChanged(0);
             return this;
         } catch (e) {
             this.log.error(e.stack ?? String(e));
@@ -127,7 +134,8 @@ class PyriExtension {
         for (const c of msg.changes) {
             if (c.type === "configuration") continue;
             const uri = c.device === "procedure"
-                ? procedureUri(c.name, c.tags.includes("procedure:blockly") ? "blockly" : "pyri") : globalUri(c.name);
+                ? procedureUri(c.name, c.tags.includes("procedure:blockly") ? "blockly" : "pyri")
+                : c.device === "user_module" ? userModuleUri(c.name) : globalUri(c.name);
             const type = c.type === "added" ? vscode.FileChangeType.Created
                 : c.type === "deleted" ? vscode.FileChangeType.Deleted : vscode.FileChangeType.Changed;
             events.push({ type, uri });
@@ -135,6 +143,105 @@ class PyriExtension {
         if (events.length) this.fs.emitter.fire(events);
         if (msg.reset || msg.changes.some(c => c.device === "procedure")) this.proceduresTree?.refresh(true);
         if (msg.reset || msg.changes.some(c => c.device === "globals")) this.globalsTree?.refresh(true);
+        if (msg.reset || msg.changes.some(c => c.device === "user_module")) this.userModulesTree?.refresh(true);
+        // The sandbox's lists (module procedures, functions, load errors) depend on the user modules and on the
+        // procedures' names
+        if (msg.reset || msg.changes.some(c => c.device === "user_module" || c.device === "procedure")) {
+            this.userModulesChanged();
+        }
+    }
+
+    // --- User modules: the sandbox's lists that depend on them, refreshed after a change
+
+    /** After a user module (or procedure) changed: refresh the module procedures in the Procedures tree, the
+     * Problems, the sandbox functions and the Python stubs. Debounced: a save is often several changes. */
+    userModulesChanged(delayMs = 300) {
+        clearTimeout(this._userModulesTimer);
+        this._userModulesTimer = setTimeout(() => {
+            this.userModulesRefresh = Promise.all([
+                this.proceduresTree?.refresh(true),
+                this.refreshDiagnostics().catch(e => this.log.warn(`User module diagnostics: ${e.message}`)),
+                this.loadSandboxFunctions().catch(e => this.log.warn(`Sandbox functions: ${e.message}`)),
+                this.writePythonStubs().catch(e => this.log.warn(`Python stubs: ${e.message}`)),
+            ]);
+        }, delayMs);
+    }
+
+    /** The sandbox's getf_user_module_diagnostics as Problems on the module files: each message goes on the line of
+     * its module's last traceback frame (File "<user_module name>", line N), else on the first line */
+    async refreshDiagnostics() {
+        const messages = await this.call("user_module_diagnostics");
+        const byUri = new Map();
+        for (const msg of messages) {
+            const d = parseUserModuleDiagnostic(msg);
+            if (!d) {
+                this.log.warn(`Sandbox: ${msg}`);
+                continue;
+            }
+            const uri = userModuleUri(d.module);
+            const doc = vscode.workspace.textDocuments.find(x => x.uri.toString() === uri.toString());
+            const range = (line) => {
+                if (doc && line < doc.lineCount) {
+                    const l = doc.lineAt(line);
+                    return new vscode.Range(line, l.firstNonWhitespaceCharacterIndex, line, l.text.length);
+                }
+                return new vscode.Range(line, 0, line, 1000);
+            };
+            const diag = new vscode.Diagnostic(range(d.line), d.message, vscode.DiagnosticSeverity.Error);
+            diag.source = "PyRI sandbox";
+            // Where it failed in the other user modules it imported
+            diag.relatedInformation = d.related.map(r => new vscode.DiagnosticRelatedInformation(
+                new vscode.Location(userModuleUri(r.module), new vscode.Range(r.line, 0, r.line, 1000)),
+                `In user module ${r.module}`));
+            if (!byUri.has(uri.toString())) byUri.set(uri.toString(), [uri, []]);
+            byUri.get(uri.toString())[1].push(diag);
+        }
+        this.diagnostics.clear();
+        for (const [uri, diags] of byUri.values()) this.diagnostics.set(uri, diags);
+        this.userModuleMessages = messages;
+    }
+
+    /** Python stubs for Pylance, in the extension's global storage: pyri/user_module/__init__.pyi (the API of
+     * pyri-common's pyri.user_module, from the runtime) and pyri_user_modules/<name>.py (each user module's source),
+     * so "from pyri.user_module import ..." and "from pyri_user_modules import other" resolve. With the setting
+     * pyri.pylance, the folder is added to python.analysis.extraPaths (see configurePylance). */
+    async writePythonStubs() {
+        const dir = this.stubsDir = path.join(this.context.globalStorageUri.fsPath, "python-stubs");
+        const api = this.bridge.user_module_api_source();
+        await fs.mkdir(path.join(dir, "pyri", "user_module"), { recursive: true });
+        await fs.mkdir(path.join(dir, "pyri_user_modules"), { recursive: true });
+        if (api) await fs.writeFile(path.join(dir, "pyri", "user_module", "__init__.pyi"), api);
+        const modulesDir = path.join(dir, "pyri_user_modules");
+        const files = new Set(["__init__.py"]);
+        await fs.writeFile(path.join(modulesDir, "__init__.py"),
+                           "# The PyRI user modules (written by the PyRI VS Code extension)\n");
+        for (const m of await this.call("list_user_modules")) {
+            const { value } = await this.call("read_variable", "user_module", m.name);
+            files.add(`${m.name}.py`);
+            await fs.writeFile(path.join(modulesDir, `${m.name}.py`), value);
+        }
+        for (const f of await fs.readdir(modulesDir)) {
+            if (!files.has(f)) await fs.rm(path.join(modulesDir, f), { recursive: true, force: true });
+        }
+        await this.configurePylance(dir);
+    }
+
+    /** Setting pyri.pylance (off by default: no VS Code settings change unless the user turns it on): let Pylance analyze the pyri: documents (python.analysis.supportAllPythonDocuments:
+     * it analyzes only file: documents by default) and find the stubs (python.analysis.extraPaths). In the
+     * workspace's settings, or the user's if there is no workspace. Only with Pylance installed, once a session
+     * (or when the setting is turned on). */
+    async configurePylance(dir) {
+        if (this._pylanceConfigured || !vscode.workspace.getConfiguration("pyri").get("pylance", false)) return;
+        this._pylanceConfigured = true;
+        if (!vscode.extensions.getExtension("ms-python.vscode-pylance")) return;
+        const cfg = vscode.workspace.getConfiguration("python.analysis");
+        const workspace = !!vscode.workspace.workspaceFolders?.length;
+        const target = workspace ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        const value = (key) => { const i = cfg.inspect(key); return workspace ? i?.workspaceValue : i?.globalValue; };
+        const extraPaths = value("extraPaths") ?? [];
+        if (!extraPaths.includes(dir)) await cfg.update("extraPaths", [...extraPaths, dir], target);
+        if (value("supportAllPythonDocuments") !== true) await cfg.update("supportAllPythonDocuments", true, target);
+        this.log.info(`Pylance: added ${dir} to python.analysis.extraPaths`);
     }
 
     async updateConfigurationStatus() {
@@ -177,6 +284,20 @@ class PyriExtension {
         await vscode.window.showTextDocument(doc, { preview: false });
     }
 
+    /** Open a user module's editor, at the def of one of its functions if given */
+    async openUserModule(name, functionName) {
+        if (!name) throw new Error("No user module selected");
+        const doc = await vscode.workspace.openTextDocument(userModuleUri(name));
+        const editor = await vscode.window.showTextDocument(doc, { preview: false });
+        const def = new RegExp(`^\\s*(async\\s+)?def\\s+${functionName}\\s*\\(`);
+        const line = functionName ? doc.getText().split("\n").findIndex(l => def.test(l)) : -1;
+        if (line >= 0) {
+            editor.selection = new vscode.Selection(line, 0, line, 0);
+            editor.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        }
+        return editor;
+    }
+
     async runProcedure(name) {
         this.output.show(true);
         this.output.appendLine(`--- Run ${name}`);
@@ -193,15 +314,19 @@ class PyriExtension {
 
     // --- Sandbox functions: completion, hover and signature help in pyri: Python documents
 
+    /** The sandbox functions (plugins and user modules): loaded at startup and after user modules change */
     async loadSandboxFunctions() {
         const res = await fetch(new URL("sandbox_functions/all_functions.json", this.rt.serverUrl));
         const funcs = (await res.json()).all_functions;
         this.sandboxFunctions = new Map(funcs.map(f => [f.name, f]));
+    }
+
+    registerSandboxFunctionProviders() {
         const selector = { scheme: "pyri", language: "python" };
         const md = (f) => new vscode.MarkdownString().appendCodeblock(f.full_signature, "python").appendMarkdown("\n\n" + f.docstring);
         this.context.subscriptions.push(
             vscode.languages.registerCompletionItemProvider(selector, {
-                provideCompletionItems: () => funcs.map(f => {
+                provideCompletionItems: () => [...(this.sandboxFunctions?.values() ?? [])].map(f => {
                     const item = new vscode.CompletionItem(f.name, vscode.CompletionItemKind.Function);
                     item.detail = f.full_signature;
                     item.documentation = md(f);
@@ -213,7 +338,7 @@ class PyriExtension {
             vscode.languages.registerHoverProvider(selector, {
                 provideHover: (doc, pos) => {
                     const range = doc.getWordRangeAtPosition(pos);
-                    const f = range && this.sandboxFunctions.get(doc.getText(range));
+                    const f = range && this.sandboxFunctions?.get(doc.getText(range));
                     return f ? new vscode.Hover(md(f), range) : undefined;
                 },
             }),
@@ -229,7 +354,7 @@ class PyriExtension {
                         else if (c === "," && depth === 0) commas++;
                         else if (c === "(" && depth === 0) {
                             const m = before.slice(0, i).match(/([A-Za-z_][A-Za-z0-9_]*)\s*$/);
-                            const f = m && this.sandboxFunctions.get(m[1]);
+                            const f = m && this.sandboxFunctions?.get(m[1]);
                             if (!f) return undefined;
                             const sig = new vscode.SignatureInformation(f.full_signature, md(f));
                             const params = f.full_signature.slice(f.full_signature.indexOf("(") + 1, -1)
@@ -484,11 +609,38 @@ vscode.postMessage({ type: "ready" });
 const procedureUri = (name, kind = "pyri") =>
     vscode.Uri.from({ scheme: "pyri", path: `/procedures/${name}.${kind === "blockly" ? "blockly" : "py"}` });
 const globalUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/globals/${name}.json` });
+const userModuleUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/user_modules/${name}.py` });
+
+// The variable storage device of each folder
+const FOLDER_DEVICES = { procedures: "procedure", user_modules: "user_module", globals: "globals" };
+const FOLDER_EXTENSIONS = { procedures: ["py", "blockly"], user_modules: ["py"], globals: ["json"] };
 
 function parsePyriUri(uri) {
-    const m = uri.path.match(/^\/(procedures|globals)(?:\/(.+?)\.(py|json|blockly))?$/);
+    const m = uri.path.match(/^\/(procedures|globals|user_modules)(?:\/(.+?)\.(py|json|blockly))?$/);
+    if (!m || (m[3] && !FOLDER_EXTENSIONS[m[1]].includes(m[3]))) return null;
+    return { kind: m[1], device: FOLDER_DEVICES[m[1]], name: m[2], procedureKind: m[3] === "blockly" ? "blockly" : "pyri" };
+}
+
+// A user module's name: a module of the pyri_user_modules package (pyri.sandbox.user_modules.is_valid_module_name)
+const validModuleName = (v) => /^[a-z][a-z0-9_]*$/.test(v) && !v.endsWith("_") ? null
+    : "Use a lowercase letter, then lowercase letters, digits and _ (not ending with _)";
+
+/** A message of getf_user_module_diagnostics about a user module: {module, line (0-based), message, related}, or
+ * null. 'User module "x" failed to load:\n<traceback>' goes on the line of x's last frame (File "<user_module x>",
+ * line N), with the error (the traceback's last line) as the message; other messages go on the first line. */
+function parseUserModuleDiagnostic(msg) {
+    const m = msg.match(/^User module "([^"]+)"(?: failed to load:\n|: )?/);
     if (!m) return null;
-    return { kind: m[1], name: m[2], procedureKind: m[3] === "blockly" ? "blockly" : "pyri" };
+    const module = m[1];
+    const frames = [...msg.matchAll(/File "<user_module ([^>]+)>", line (\d+)/g)]
+        .map(f => ({ module: f[1], line: Math.max(parseInt(f[2]) - 1, 0) }));
+    const own = frames.filter(f => f.module === module).at(-1);
+    const rest = msg.slice(m[0].length);
+    const lines = rest.split("\n").map(l => l.trimEnd()).filter(Boolean);
+    const message = msg.includes("failed to load:") ? `Failed to load: ${lines.at(-1) ?? ""}` : rest || msg;
+    // The last frame in each other module, innermost last
+    const related = [...new Map(frames.filter(f => f.module !== module).map(f => [f.module, f])).values()];
+    return { module, line: own?.line ?? 0, message, related };
 }
 
 // A file's mtime is its variable's updated_on, which the variable storage changes on every edit, from anywhere. So
@@ -509,11 +661,11 @@ class PyriFileSystem {
         if (!p?.name) throw vscode.FileSystemError.FileNotFound(uri);
         let v;
         try {
-            v = await this.ext.call("read_variable", p.kind === "procedures" ? "procedure" : "globals", p.name);
+            v = await this.ext.call("read_variable", p.device, p.name);
         } catch (e) {
             throw vscode.FileSystemError.FileNotFound(uri);
         }
-        const text = p.kind === "procedures" ? v.value : JSON.stringify(v.value, null, 2) + "\n";
+        const text = p.kind === "globals" ? JSON.stringify(v.value, null, 2) + "\n" : v.value;
         return { text, mtime: v.updated_on };
     }
 
@@ -543,12 +695,15 @@ class PyriFileSystem {
     async readDirectory(uri) {
         const p = parsePyriUri(uri);
         if (uri.path === "/" || uri.path === "") {
-            return [["procedures", vscode.FileType.Directory], ["globals", vscode.FileType.Directory]];
+            return Object.keys(FOLDER_DEVICES).map(f => [f, vscode.FileType.Directory]);
         }
         if (!p || p.name) throw vscode.FileSystemError.FileNotADirectory(uri);
         if (p.kind === "procedures") {
             return (await this.ext.call("list_procedures")).filter(x => x.kind === "pyri" || x.kind === "blockly")
                 .map(x => [`${x.name}.${x.kind === "blockly" ? "blockly" : "py"}`, vscode.FileType.File]);
+        }
+        if (p.kind === "user_modules") {
+            return (await this.ext.call("list_user_modules")).map(x => [`${x.name}.py`, vscode.FileType.File]);
         }
         return flattenGlobals(await this.ext.call("list_globals", true)).map(x => [`${x.name}.json`, vscode.FileType.File]);
     }
@@ -566,6 +721,16 @@ class PyriFileSystem {
                 await this.ext.call("new_procedure", p.name, p.procedureKind);
             }
             await this.ext.call("set_procedure", p.name, text);
+        } else if (p.kind === "user_modules") {
+            const exists = (await this.ext.call("list_user_modules")).some(x => x.name === p.name);
+            if (exists) {
+                await this.ext.call("set_user_module", p.name, text);
+            } else {
+                if (!options.create) throw vscode.FileSystemError.FileNotFound(uri);
+                const invalid = validModuleName(p.name);
+                if (invalid) throw vscode.FileSystemError.NoPermissions(`Invalid user module name ${p.name}: ${invalid}`);
+                await this.ext.call("new_user_module", p.name, text);
+            }
         } else {
             try {
                 JSON.parse(text);
@@ -575,17 +740,26 @@ class PyriFileSystem {
             await this.ext.call("set_global", p.name, text);
         }
         this.emitter.fire([{ type: vscode.FileChangeType.Changed, uri }]);
+        this._changed(p);
+    }
+
+    /** After a change made here: refresh the trees, unless the change notifications will */
+    _changed(p) {
         if (!this.ext.changeNotifications) {
             this.ext.proceduresTree?.refresh();
             this.ext.globalsTree?.refresh();
+            this.ext.userModulesTree?.refresh();
         }
+        // Problems right after a save (the change notification refreshes them again, debounced)
+        if (p.kind !== "globals") this.ext.userModulesChanged();
     }
 
     async delete(uri) {
         const p = parsePyriUri(uri);
-        if (p?.kind !== "procedures" || !p.name) throw vscode.FileSystemError.NoPermissions(uri);
-        await this.ext.call("delete_procedure", p.name);
+        if (!p?.name || p.kind === "globals") throw vscode.FileSystemError.NoPermissions(uri);
+        await this.ext.call(p.kind === "procedures" ? "delete_procedure" : "delete_user_module", p.name);
         this.emitter.fire([{ type: vscode.FileChangeType.Deleted, uri }]);
+        this._changed(p);
     }
 
     createDirectory(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
@@ -596,7 +770,7 @@ class PyriFileSystem {
         const a = parsePyriUri(oldUri), b = parsePyriUri(newUri);
         if (!a?.name || !b?.name || a.kind !== b.kind || (a.kind === "procedures" && a.procedureKind !== b.procedureKind)) {
             throw vscode.FileSystemError.NoPermissions(
-                "A procedure or global can only be renamed in its own folder, and a procedure keeps its kind");
+                "A procedure, user module or global can only be renamed in its own folder, and a procedure keeps its kind");
         }
         if (a.name === b.name) return;
         await this._read(oldUri);  // FileNotFound
@@ -604,16 +778,13 @@ class PyriFileSystem {
         try { await this._read(newUri); } catch { exists = false; }
         if (exists) throw vscode.FileSystemError.FileExists(newUri);
         try {
-            await this.ext.call("rename_variable", a.kind === "procedures" ? "procedure" : "globals", a.name, b.name);
+            await this.ext.call("rename_variable", a.device, a.name, b.name);
         } catch (e) {
             throw vscode.FileSystemError.NoPermissions(String(e.message ?? e).split("\n").filter(Boolean).at(-1));
         }
         this.emitter.fire([{ type: vscode.FileChangeType.Deleted, uri: oldUri },
                            { type: vscode.FileChangeType.Created, uri: newUri }]);
-        if (!this.ext.changeNotifications) {
-            this.ext.proceduresTree?.refresh();
-            this.ext.globalsTree?.refresh();
-        }
+        this._changed(a);
     }
 }
 
@@ -681,8 +852,31 @@ const STATUS_ICONS = {
     error: ["error", "testing.iconFailed"], disconnected: ["circle-outline", "disabledForeground"],
 };
 
+/** The stored procedures, then the user modules' procedures (from the sandbox; none if it can't be reached) */
+async function listProcedures(ext) {
+    const stored = await ext.call("list_procedures");
+    let modules = [];
+    try {
+        modules = await ext.call("module_procedures");
+    } catch (e) {
+        ext.log.warn(`Listing the user module procedures failed: ${e.message}`);
+    }
+    return [...stored, ...modules];
+}
+
 function registerTrees(ext, context) {
-    ext.proceduresTree = new Tree(ext, () => ext.call("list_procedures"), (p) => {
+    ext.proceduresTree = new Tree(ext, () => listProcedures(ext), (p) => {
+        if (p.kind === "module") {
+            // A user module's @procedure: runs as module.name; opens the module at its def
+            const item = new vscode.TreeItem(p.name);
+            const params = p.parameters.map(x => `${x.name}: ${x.type}`).join(", ");
+            item.description = `User module${params ? ` (${params})` : ""}`;
+            item.tooltip = p.doc || p.name;
+            item.contextValue = p.parameters.length ? "pyriModuleProcedure.params" : "pyriModuleProcedure";
+            item.iconPath = new vscode.ThemeIcon("symbol-module");
+            item.command = { command: "pyri.openProcedure", title: "Open", arguments: [p] };
+            return item;
+        }
         const item = new vscode.TreeItem(p.name);
         item.description = p.kind === "blockly" ? "Blockly" : "PyRI";
         item.tooltip = p.doc || p.name;
@@ -690,6 +884,16 @@ function registerTrees(ext, context) {
         item.iconPath = new vscode.ThemeIcon(p.kind === "blockly" ? "extensions" : "symbol-method");
         item.command = { command: "pyri.openProcedure", title: "Open", arguments: [p] };
         item.resourceUri = p.kind === "pyri" || p.kind === "blockly" ? procedureUri(p.name, p.kind) : undefined;
+        return item;
+    }, 5000, true);
+    ext.userModulesTree = new Tree(ext, () => ext.call("list_user_modules"), (m) => {
+        const item = new vscode.TreeItem(m.name);
+        item.tooltip = `User module ${m.name} (pyri_user_modules.${m.name})`;
+        item.contextValue = "pyriUserModule";
+        item.iconPath = new vscode.ThemeIcon("file-code");
+        // The resource URI shows the module's Problems on the item
+        item.resourceUri = userModuleUri(m.name);
+        item.command = { command: "pyri.openUserModule", title: "Open", arguments: [m] };
         return item;
     }, 5000, true);
     // Bundles are folders with their members; quiet globals and bundles show with "Show quiet" (pyri.toggleShowQuiet)
@@ -732,13 +936,26 @@ function registerTrees(ext, context) {
         item.command = { command: "pyri.showPanel", title: "Show Panel", arguments: [p.panel_id] };
         return item;
     }, 2000);
-    for (const [id, tree] of [["pyri.procedures", ext.proceduresTree], ["pyri.globals", ext.globalsTree],
+    for (const [id, tree] of [["pyri.procedures", ext.proceduresTree], ["pyri.userModules", ext.userModulesTree],
+                              ["pyri.globals", ext.globalsTree],
                               ["pyri.devices", ext.devicesTree], ["pyri.panels", ext.panelsTree]]) {
         context.subscriptions.push(vscode.window.createTreeView(id, { treeDataProvider: tree }));
     }
 }
 
 // --- Commands
+
+/** One of a user module's procedures (module.name), picked if it has several; undefined if it has none */
+async function pickModuleProcedure(ext, module) {
+    const procs = (await ext.call("module_procedures")).filter(p => p.module === module);
+    if (!procs.length) {
+        vscode.window.showWarningMessage(`PyRI: user module ${module} has no @procedure (or didn't load: see Problems)`);
+        return undefined;
+    }
+    if (procs.length === 1) return procs[0].name;
+    return (await vscode.window.showQuickPick(procs.map(p => ({ label: p.name, detail: p.doc || undefined })),
+                                              { placeHolder: "Run procedure" }))?.label;
+}
 
 function procedureName(arg) {
     if (typeof arg === "string") return arg;
@@ -778,8 +995,8 @@ function registerCommands(ext, context) {
             3000);
         await ext.globalsTree.refresh();
     });
-    cmd("pyri.refresh", () => Promise.all([ext.proceduresTree, ext.globalsTree, ext.devicesTree, ext.panelsTree]
-        .map(t => t.refresh())));
+    cmd("pyri.refresh", () => Promise.all([ext.proceduresTree, ext.userModulesTree, ext.globalsTree, ext.devicesTree,
+                                           ext.panelsTree].map(t => t.refresh())));
     const newProcedure = (kind) => async () => {
         const name = await vscode.window.showInputBox({ prompt: `New ${kind === "pyri" ? "PyRI" : "Blockly"} procedure name`,
             validateInput: (v) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(v) ? null : "Use a Python identifier" });
@@ -790,14 +1007,28 @@ function registerCommands(ext, context) {
     };
     cmd("pyri.newPyriProcedure", newProcedure("pyri"));
     cmd("pyri.newBlocklyProcedure", newProcedure("blockly"));
-    cmd("pyri.openProcedure", (arg) => ext.call("open_procedure_panel", procedureName(arg)));
+    cmd("pyri.openProcedure", async (arg) => {
+        // A user module's procedure: open the module at its def
+        if (arg?.kind === "module") return ext.openUserModule(arg.module, arg.name.slice(arg.module.length + 1));
+        return ext.call("open_procedure_panel", procedureName(arg));
+    });
     cmd("pyri.runProcedure", async (arg) => {
-        const name = procedureName(arg);
+        let name = procedureName(arg);
+        // From a user module's editor (its title's Run): one of the module's procedures
+        const uri = arg instanceof vscode.Uri ? arg : typeof arg === "string" || arg?.name ? undefined
+            : vscode.window.activeTextEditor?.document.uri;
+        const fromModule = uri?.scheme === "pyri" && parsePyriUri(uri)?.kind === "user_modules";
         if (!name) throw new Error("No procedure selected");
-        // Save first, so the sandbox runs what the editor shows
+        // Save first, so the sandbox runs what the editors show: the procedure, or for a module procedure the user
+        // modules, which the sandbox loads for each run
+        const module = fromModule || name.includes(".");
         for (const doc of vscode.workspace.textDocuments) {
-            if (doc.uri.scheme === "pyri" && parsePyriUri(doc.uri)?.kind === "procedures" &&
-                parsePyriUri(doc.uri).name === name && doc.isDirty) await doc.save();
+            const d = doc.uri.scheme === "pyri" && doc.isDirty && parsePyriUri(doc.uri);
+            if (d && (module ? d.kind === "user_modules" : d.kind === "procedures" && d.name === name)) await doc.save();
+        }
+        if (fromModule) {
+            name = await pickModuleProcedure(ext, name);
+            if (!name) return undefined;
         }
         return ext.runProcedure(name);
     });
@@ -845,6 +1076,57 @@ function registerCommands(ext, context) {
         await ext.proceduresTree.refresh();
     });
     cmd("pyri.stopAll", async () => { await ext.ready; ext.bridge.stop_all(); });
+    // User modules: pyri:/user_modules/<name>.py
+    const moduleName = (arg) => {
+        if (typeof arg === "string") return arg;
+        if (arg?.name) return arg.name;
+        const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
+        const p = uri?.scheme === "pyri" ? parsePyriUri(uri) : null;
+        return p?.kind === "user_modules" ? p.name : undefined;
+    };
+    const moduleExists = async (name) => (await ext.call("list_user_modules")).some(m => m.name === name);
+    const newModuleName = (prompt, value) => vscode.window.showInputBox({ prompt, value, validateInput: validModuleName });
+    cmd("pyri.newUserModule", async (name) => {
+        if (typeof name !== "string") name = await newModuleName("New user module name");
+        if (!name) return;
+        if (validModuleName(name)) throw new Error(validModuleName(name));
+        if (await moduleExists(name)) throw new Error(`User module ${name} already exists`);
+        await ext.call("new_user_module", name);
+        await ext.userModulesTree.refresh();
+        ext.userModulesChanged();
+        await ext.openUserModule(name);
+    });
+    cmd("pyri.openUserModule", (arg) => ext.openUserModule(moduleName(arg)));
+    cmd("pyri.copyUserModule", async (arg, copy) => {
+        const name = moduleName(arg);
+        if (!name) throw new Error("No user module selected");
+        copy ??= await newModuleName(`Copy user module ${name} to`, `${name}_copy`);
+        if (!copy) return;
+        if (await moduleExists(copy)) throw new Error(`User module ${copy} already exists`);
+        await ext.call("copy_user_module", name, copy);
+        await ext.userModulesTree.refresh();
+        ext.userModulesChanged();
+    });
+    cmd("pyri.renameUserModule", async (arg, newName) => {
+        const name = moduleName(arg);
+        if (!name) throw new Error("No user module selected");
+        newName ??= await newModuleName(`Rename user module ${name} to`, name);
+        if (!newName || newName === name) return;
+        if (validModuleName(newName)) throw new Error(validModuleName(newName));
+        await renameFile(userModuleUri(name), userModuleUri(newName));
+        await ext.userModulesTree.refresh();
+    });
+    cmd("pyri.deleteUserModule", async (arg, confirmed) => {
+        const name = moduleName(arg);
+        if (!name) throw new Error("No user module selected");
+        if (confirmed !== true) {
+            const ok = await vscode.window.showWarningMessage(
+                `Delete user module ${name}? Procedures and modules that use it will fail.`, { modal: true }, "Delete");
+            if (ok !== "Delete") return;
+        }
+        await ext.fs.delete(userModuleUri(name));
+        await ext.userModulesTree.refresh();
+    });
     cmd("pyri.editGlobal", async (arg) => {
         const doc = await vscode.workspace.openTextDocument(globalUri(arg?.name ?? arg));
         await vscode.window.showTextDocument(doc, { preview: false });
@@ -872,10 +1154,14 @@ async function activate(context) {
         { supportsMultipleEditorsPerDocument: false }));
     registerTrees(ext, context);
     registerCommands(ext, context);
-    ext.ready.then(() => Promise.all([ext.proceduresTree, ext.globalsTree, ext.devicesTree, ext.panelsTree]
-        .map(t => t.refresh())), () => {});
+    // Turning pyri.pylance on applies it now
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("pyri.pylance") && ext.loaded) ext.userModulesChanged(0);
+    }));
+    ext.ready.then(() => Promise.all([ext.proceduresTree, ext.userModulesTree, ext.globalsTree, ext.devicesTree,
+                                      ext.panelsTree].map(t => t.refresh())), () => {});
     // The API is for the tests (test/vscode)
-    return { ext, ready: () => ext.ready, procedureUri, globalUri };
+    return { ext, ready: () => ext.ready, procedureUri, globalUri, userModuleUri, parseUserModuleDiagnostic };
 }
 
 function deactivate() {

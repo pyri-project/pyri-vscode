@@ -2,6 +2,8 @@
 const vscode = require("vscode");
 const assert = require("node:assert/strict");
 const { execSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const out = process.env.PYRI_TEST_OUT ?? "/out";
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -47,6 +49,9 @@ async function run() {
     await ext.call("set_global", "greeting", JSON.stringify("hello"));
     for (const p of await ext.call("list_procedures")) {
         if (p.name.startsWith("vscode_")) await ext.call("delete_procedure", p.name);
+    }
+    for (const m of await ext.call("list_user_modules")) {
+        if (m.name.startsWith("vscode_")) await ext.call("delete_user_module", m.name);
     }
     await ext.globalsTree.refresh();
 
@@ -225,6 +230,119 @@ async function run() {
         }
         await ext.proceduresTree.refresh();
         assert.ok(!(await ext.proceduresTree.getChildren()).some(p => p.name.startsWith("vscode_")));
+    });
+
+    // User modules: pyri:/user_modules/<name>.py, unrestricted Python that the sandbox loads for each run
+    await check("user module: new, edit, import another, run its procedure, stubs", async () => {
+        await vscode.commands.executeCommand("pyri.newUserModule", "vscode_mod");
+        const uri = api.userModuleUri("vscode_mod");
+        const ed = await until(() => vscode.window.activeTextEditor?.document.uri.toString() === uri.toString() &&
+                               vscode.window.activeTextEditor, 10000, "the new module's editor");
+        assert.equal(ed.document.languageId, "python");
+        assert.match(ed.document.getText(), /^from pyri\.user_module import sandbox_function, procedure\n\n\n@procedure\ndef hello\(\):/);
+        await until(async () => (await ext.userModulesTree.getChildren()).some(m => m.name === "vscode_mod"), 15000,
+                    "the User Modules tree shows the module");
+        const item = ext.userModulesTree.getTreeItem((await ext.userModulesTree.getChildren()).find(m => m.name === "vscode_mod"));
+        assert.equal(item.contextValue, "pyriUserModule");
+        // Invalid names are refused
+        await vscode.commands.executeCommand("pyri.newUserModule", "Bad_Name");
+        await assert.rejects(vscode.workspace.fs.writeFile(api.userModuleUri("bad_"), Buffer.from("x = 1\n")));
+        assert.ok(!(await ext.call("list_user_modules")).some(m => m.name === "Bad_Name" || m.name === "bad_"));
+
+        // A second module, created as a file, that the first imports
+        await vscode.workspace.fs.writeFile(api.userModuleUri("vscode_lib"),
+                                            Buffer.from("def greeting(name):\n    return f'Hello {name} from vscode_lib'\n"));
+        await ed.edit(b => b.replace(new vscode.Range(0, 0, ed.document.lineCount, 0),
+            "from pyri.user_module import sandbox_function, procedure\nfrom pyri_user_modules import vscode_lib\n\n\n" +
+            "@procedure\ndef hello():\n    print(vscode_lib.greeting('VS Code'))\n\n\n" +
+            "@procedure\ndef twice(text: str, n: int):\n    \"\"\"Print text n times\"\"\"\n    for _ in range(n):\n        print(text)\n"));
+        assert.ok(await ed.document.save(), "save failed");
+
+        // The module's procedures in the Procedures tree, after the change
+        const twice = await until(async () => (await ext.proceduresTree.getChildren()).find(p => p.name === "vscode_mod.twice"),
+                                  15000, "vscode_mod.twice in the Procedures tree");
+        const twiceItem = ext.proceduresTree.getTreeItem(twice);
+        assert.equal(twiceItem.description, "User module (text: str, n: int)");
+        assert.match(twiceItem.contextValue, /^pyriModuleProcedure/);
+        // Run from the tree; and from a module's editor title, which saves the modules first and runs the module's
+        // procedure (picked from a list when it has several)
+        const res = await vscode.commands.executeCommand("pyri.runProcedure", { name: "vscode_mod.hello", kind: "module" });
+        assert.ok(res?.ok, JSON.stringify(res));
+        assert.deepEqual(res.printed, ["Hello VS Code from vscode_lib"]);
+        const lib = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(api.userModuleUri("vscode_lib")));
+        await lib.edit(b => b.insert(new vscode.Position(0, 0), "from pyri.user_module import procedure\n\n\n@procedure\ndef lib_proc():\n    print('lib proc')\n\n\n"));
+        const res2 = await vscode.commands.executeCommand("pyri.runProcedure", api.userModuleUri("vscode_lib"));
+        assert.ok(res2?.ok, JSON.stringify(res2));
+        assert.deepEqual(res2.printed, ["lib proc"]);
+        assert.ok(!lib.document.isDirty, "Run saves the module first");
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+        // Opening a module procedure goes to its def
+        await vscode.commands.executeCommand("pyri.openProcedure", twice);
+        await until(() => vscode.window.activeTextEditor?.document.uri.toString() === uri.toString() &&
+                    vscode.window.activeTextEditor.selection.active.line === 10, 10000, "the editor at def twice");
+
+        // Python stubs for Pylance
+        await until(async () => (await fs.promises.readFile(path.join(ext.stubsDir, "pyri_user_modules", "vscode_mod.py"), "utf8"))
+                    .includes("def twice"), 10000, "the module's stub");
+        assert.match(await fs.promises.readFile(path.join(ext.stubsDir, "pyri", "user_module", "__init__.pyi"), "utf8"),
+                     /def sandbox_function\(/);
+        // pyri.pylance is off by default: no VS Code settings are changed
+        assert.equal(vscode.workspace.getConfiguration("pyri").get("pylance"), false);
+        const extraPaths = vscode.workspace.getConfiguration("python.analysis").inspect("extraPaths");
+        assert.equal(extraPaths?.globalValue ?? extraPaths?.workspaceValue, undefined);
+        screenshot("09_user_module");
+    });
+    await check("user module load errors as Problems", async () => {
+        const uri = api.userModuleUri("vscode_mod");
+        const ed = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+        // The last line is empty (the file ends with a newline): the error goes there
+        const line = ed.document.lineCount - 1;
+        await ed.edit(b => b.insert(new vscode.Position(line, 0), "value = undefined_name\n"));
+        assert.ok(await ed.document.save());
+        const diags = await until(() => { const d = vscode.languages.getDiagnostics(uri); return d.length && d; },
+                                  15000, "a Problem on vscode_mod.py");
+        assert.equal(diags.length, 1, JSON.stringify(diags));
+        assert.equal(diags[0].range.start.line, line, JSON.stringify(diags[0].range));
+        assert.match(diags[0].message, /NameError: name 'undefined_name' is not defined/);
+        assert.equal(diags[0].severity, vscode.DiagnosticSeverity.Error);
+        // A module importing a broken one: the Problem is on its import line, with the other module's line related
+        await vscode.workspace.fs.writeFile(api.userModuleUri("vscode_user"),
+                                            Buffer.from("import math\nfrom pyri_user_modules import vscode_mod\n"));
+        const userDiags = await until(() => { const d = vscode.languages.getDiagnostics(api.userModuleUri("vscode_user"));
+                                              return d.length && d; }, 15000, "a Problem on vscode_user.py");
+        assert.equal(userDiags[0].range.start.line, 1);
+        assert.equal(userDiags[0].relatedInformation[0]?.location.uri.toString(), uri.toString());
+        await sleep(1000);
+        screenshot("10_user_module_problem");
+        // Fixed: the Problems go away
+        await ed.edit(b => b.replace(new vscode.Range(line, 0, line + 1, 0), ""));
+        assert.ok(await ed.document.save());
+        await until(() => vscode.languages.getDiagnostics(uri).length === 0 &&
+                    vscode.languages.getDiagnostics(api.userModuleUri("vscode_user")).length === 0, 15000, "Problems cleared");
+        await vscode.commands.executeCommand("pyri.deleteUserModule", "vscode_user", true);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    });
+    await check("user module: rename (editor follows), copy, delete", async () => {
+        const uid = (await ext.call("read_variable", "user_module", "vscode_mod")).uid;
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(api.userModuleUri("vscode_mod")));
+        await vscode.commands.executeCommand("pyri.renameUserModule", { name: "vscode_mod" }, "vscode_mod2");
+        assert.equal((await ext.call("read_variable", "user_module", "vscode_mod2")).uid, uid, "not the same variable");
+        assert.ok(!(await ext.call("list_user_modules")).some(m => m.name === "vscode_mod"));
+        await until(() => vscode.window.activeTextEditor?.document.uri.path === "/user_modules/vscode_mod2.py", 15000,
+                    "the open editor follows the rename");
+        await until(async () => (await ext.proceduresTree.getChildren()).some(p => p.name === "vscode_mod2.hello"), 15000,
+                    "the renamed module's procedures");
+        assert.deepEqual((await ext.call("run_procedure", "vscode_mod2.hello")).printed, ["Hello VS Code from vscode_lib"]);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+        await vscode.commands.executeCommand("pyri.copyUserModule", { name: "vscode_mod2" }, "vscode_mod3");
+        assert.match((await ext.call("read_variable", "user_module", "vscode_mod3")).value, /def twice/);
+        for (const n of ["vscode_mod2", "vscode_mod3", "vscode_lib"]) {
+            await vscode.commands.executeCommand("pyri.deleteUserModule", { name: n }, true);
+        }
+        assert.ok(!(await ext.call("list_user_modules")).some(m => m.name.startsWith("vscode_")));
+        await until(async () => !(await ext.userModulesTree.getChildren()).some(m => m.name.startsWith("vscode_")) &&
+                    !(await ext.proceduresTree.getChildren()).some(p => p.name.startsWith("vscode_")), 15000,
+                    "the trees drop the deleted modules");
     });
 
     await check("Welcome panel opened as a tab at startup", async () => {

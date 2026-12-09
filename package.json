@@ -41,6 +41,11 @@
             "PyRI's own image view (PixiJS, WebGL) in the panel tab, with frames sent over webview messages"
           ],
           "description": "How camera viewer panels show frames. Takes effect when VS Code reloads."
+        },
+        "pyri.pylance": {
+          "type": "boolean",
+          "default": false,
+          "description": "Off by default. When on, let Pylance analyze PyRI's documents (user modules and procedures): sets python.analysis.supportAllPythonDocuments, and adds the extension's Python stubs (pyri.user_module and pyri_user_modules) to python.analysis.extraPaths, in the workspace settings (or the user settings without a workspace). Only when Pylance is installed."
         }
       }
     },
@@ -58,6 +63,10 @@
         {
           "id": "pyri.procedures",
           "name": "Procedures"
+        },
+        {
+          "id": "pyri.userModules",
+          "name": "User Modules"
         },
         {
           "id": "pyri.globals",
@@ -119,6 +128,32 @@
         "category": "PyRI"
       },
       {
+        "command": "pyri.newUserModule",
+        "title": "New User Module",
+        "category": "PyRI",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "pyri.openUserModule",
+        "title": "Open",
+        "category": "PyRI"
+      },
+      {
+        "command": "pyri.copyUserModule",
+        "title": "Copy...",
+        "category": "PyRI"
+      },
+      {
+        "command": "pyri.renameUserModule",
+        "title": "Rename...",
+        "category": "PyRI"
+      },
+      {
+        "command": "pyri.deleteUserModule",
+        "title": "Delete",
+        "category": "PyRI"
+      },
+      {
         "command": "pyri.stopAll",
         "title": "Stop All",
         "category": "PyRI",
@@ -172,6 +207,11 @@
           "group": "navigation@3"
         },
         {
+          "command": "pyri.newUserModule",
+          "when": "view == pyri.userModules",
+          "group": "navigation@1"
+        },
+        {
           "command": "pyri.toggleShowQuiet",
           "when": "view == pyri.globals",
           "group": "navigation@1"
@@ -190,17 +230,17 @@
       "view/item/context": [
         {
           "command": "pyri.runProcedure",
-          "when": "viewItem =~ /^pyriProcedure/",
+          "when": "viewItem =~ /^pyri(Module)?Procedure/",
           "group": "inline"
         },
         {
           "command": "pyri.openProcedure",
-          "when": "viewItem =~ /^pyriProcedure/",
+          "when": "viewItem =~ /^pyri(Module)?Procedure/",
           "group": "1_open@1"
         },
         {
           "command": "pyri.runProcedure",
-          "when": "viewItem =~ /^pyriProcedure/",
+          "when": "viewItem =~ /^pyri(Module)?Procedure/",
           "group": "1_open@2"
         },
         {
@@ -219,6 +259,26 @@
           "group": "2_edit@3"
         },
         {
+          "command": "pyri.openUserModule",
+          "when": "viewItem == pyriUserModule",
+          "group": "1_open@1"
+        },
+        {
+          "command": "pyri.copyUserModule",
+          "when": "viewItem == pyriUserModule",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "pyri.renameUserModule",
+          "when": "viewItem == pyriUserModule",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "pyri.deleteUserModule",
+          "when": "viewItem == pyriUserModule",
+          "group": "2_edit@3"
+        },
+        {
           "command": "pyri.editGlobal",
           "when": "viewItem == pyriGlobal",
           "group": "inline"
@@ -232,12 +292,12 @@
       "editor/title": [
         {
           "command": "pyri.runProcedure",
-          "when": "resourceScheme == pyri && resourcePath =~ /^\\/procedures\\//",
+          "when": "resourceScheme == pyri && resourcePath =~ /^\\/(procedures|user_modules)\\//",
           "group": "navigation@1"
         },
         {
           "command": "pyri.stopAll",
-          "when": "resourceScheme == pyri && resourcePath =~ /^\\/procedures\\//",
+          "when": "resourceScheme == pyri && resourcePath =~ /^\\/(procedures|user_modules)\\//",
           "group": "navigation@2"
         }
       ],
@@ -264,6 +324,22 @@
         },
         {
           "command": "pyri.renameGlobal",
+          "when": "false"
+        },
+        {
+          "command": "pyri.openUserModule",
+          "when": "false"
+        },
+        {
+          "command": "pyri.copyUserModule",
+          "when": "false"
+        },
+        {
+          "command": "pyri.renameUserModule",
+          "when": "false"
+        },
+        {
+          "command": "pyri.deleteUserModule",
           "when": "false"
         }
       ]
