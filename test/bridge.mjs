@@ -62,6 +62,26 @@ assert.deepEqual(change.tags, ["procedure:pyri"]);
 assert.equal(change.updated_on, (await call("read_variable", "procedure", name)).updated_on);
 check("watch_variable_changes");
 
+// A rename (rename_variable, a renamed change) reaches the extension as the old name deleted and the new one added
+await rt.pyodide.runPythonAsync(`
+from pyri_vscode_host import bridge
+db = await bridge._client("variable_storage")
+await db.async_rename_variable("procedure", "${name}", "${name}_renamed", None)
+`);
+const renamed = await waitFor(() => {
+    const cs = messages.flatMap(m => m.changes ?? []);
+    const del = cs.find(c => c.name === name && c.type === "deleted");
+    const add = cs.find(c => c.name === name + "_renamed" && c.type === "added");
+    return del && add ? [del, add] : null;
+}, "the rename's deleted and added changes");
+assert.deepEqual(renamed.map(c => c.device), ["procedure", "procedure"]);
+assert.ok(!messages.flatMap(m => m.changes ?? []).some(c => c.type === "renamed"));
+await rt.pyodide.runPythonAsync(`
+await db.async_rename_variable("procedure", "${name}_renamed", "${name}", None)
+`);
+messages.length = 0;
+check("rename");
+
 await b.copy_procedure(name, name + "_copy");
 await b.delete_procedure(name);
 await b.delete_procedure(name + "_copy");

@@ -589,7 +589,32 @@ class PyriFileSystem {
     }
 
     createDirectory(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
-    rename(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
+
+    /** Rename a procedure or global (the variable storage's rename_variable: the same variable, uid and tags kept).
+     * Within its folder only, and a procedure keeps its kind. Never replaces another variable */
+    async rename(oldUri, newUri) {
+        const a = parsePyriUri(oldUri), b = parsePyriUri(newUri);
+        if (!a?.name || !b?.name || a.kind !== b.kind || (a.kind === "procedures" && a.procedureKind !== b.procedureKind)) {
+            throw vscode.FileSystemError.NoPermissions(
+                "A procedure or global can only be renamed in its own folder, and a procedure keeps its kind");
+        }
+        if (a.name === b.name) return;
+        await this._read(oldUri);  // FileNotFound
+        let exists = true;
+        try { await this._read(newUri); } catch { exists = false; }
+        if (exists) throw vscode.FileSystemError.FileExists(newUri);
+        try {
+            await this.ext.call("rename_variable", a.kind === "procedures" ? "procedure" : "globals", a.name, b.name);
+        } catch (e) {
+            throw vscode.FileSystemError.NoPermissions(String(e.message ?? e).split("\n").filter(Boolean).at(-1));
+        }
+        this.emitter.fire([{ type: vscode.FileChangeType.Deleted, uri: oldUri },
+                           { type: vscode.FileChangeType.Created, uri: newUri }]);
+        if (!this.ext.changeNotifications) {
+            this.ext.proceduresTree?.refresh();
+            this.ext.globalsTree?.refresh();
+        }
+    }
 }
 
 // --- Trees
@@ -778,10 +803,37 @@ function registerCommands(ext, context) {
     });
     cmd("pyri.copyProcedure", async (arg) => {
         const name = procedureName(arg);
-        const copy = await vscode.window.showInputBox({ prompt: `Copy procedure ${name} to`, value: `${name}_copy` });
+        const copy = await vscode.window.showInputBox({ prompt: `Copy procedure ${name} to`, value: `${name}_copy`,
+                                                        validateInput: validName });
         if (!copy) return;
         await ext.call("copy_procedure", name, copy);
         await ext.proceduresTree.refresh();
+    });
+    const validName = (v) => /^[a-zA-Z][a-zA-Z0-9_]*$/.test(v) ? null : "Use a letter, then letters, digits and _";
+    // Rename through a WorkspaceEdit, so that open editors follow the file to its new name
+    const renameFile = async (from, to) => {
+        const edit = new vscode.WorkspaceEdit();
+        edit.renameFile(from, to);
+        if (!await vscode.workspace.applyEdit(edit)) throw new Error(`Could not rename ${from.path} to ${to.path}`);
+    };
+    cmd("pyri.renameProcedure", async (arg, newName) => {
+        const name = procedureName(arg);
+        if (!name) throw new Error("No procedure selected");
+        const kind = arg?.kind ?? (await ext.call("list_procedures")).find(p => p.name === name)?.kind ?? "pyri";
+        newName ??= await vscode.window.showInputBox({ prompt: `Rename procedure ${name} to`, value: name,
+                                                       validateInput: validName });
+        if (!newName || newName === name) return;
+        await renameFile(procedureUri(name, kind), procedureUri(newName, kind));
+        await ext.proceduresTree.refresh();
+    });
+    cmd("pyri.renameGlobal", async (arg, newName) => {
+        const name = arg?.name ?? arg;
+        if (!name) throw new Error("No global selected");
+        newName ??= await vscode.window.showInputBox({ prompt: `Rename global ${name} to`, value: name,
+                                                       validateInput: validName });
+        if (!newName || newName === name) return;
+        await renameFile(globalUri(name), globalUri(newName));
+        await ext.globalsTree.refresh();
     });
     cmd("pyri.deleteProcedure", async (arg, confirmed) => {
         const name = procedureName(arg);

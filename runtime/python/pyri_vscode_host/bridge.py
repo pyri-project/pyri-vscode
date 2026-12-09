@@ -12,6 +12,7 @@ from RobotRaconteur.Client import RRN, RR
 from pyri.util.robotraconteur import robotraconteur_data_to_plain
 
 from . import bootstrap
+from pyri.util.procedures import check_procedure_name, rename_procedure_function
 from pyri.util.variable_storage import new_variable_definition
 
 
@@ -96,18 +97,45 @@ async def new_procedure(name, kind):
 
 
 async def copy_procedure(name, copy_name):
+    """Copy a procedure (value, tags and doc), with its function renamed to copy_name, so the copy runs"""
+    check_procedure_name(copy_name)
     db = await _client("variable_storage")
     persistence, protection = _var_consts(db)
     value = await db.async_getf_variable_value("procedure", name, None)
     tags = await db.async_getf_variable_tags("procedure", name, None)
     doc = await db.async_getf_variable_doc("procedure", name, None)
+    src = rename_procedure_function(value.data, list(tags or []), name, copy_name)
     await db.async_add_variable3(
         new_variable_definition(
-            RRN, db, "procedure", copy_name, "string", value, tags, persistence=persistence["const"], doc=doc
+            RRN,
+            db,
+            "procedure",
+            copy_name,
+            "string",
+            RR.VarValue(src, "string"),
+            tags,
+            persistence=persistence["const"],
+            doc=doc,
         ),
         False,
         None,
     )
+
+
+async def rename_variable(device, name, new_name):
+    """Rename a procedure ("procedure") or global ("globals"). It stays the same variable (rename_variable keeps its
+    uid, tags and doc). A procedure's function is renamed too, so it still runs: that is a second change, right after
+    the rename"""
+    db = await _client("variable_storage")
+    if device == "procedure":
+        check_procedure_name(new_name)
+    await db.async_rename_variable(device, name, new_name, None)
+    if device == "procedure" and new_name != name:
+        value = await db.async_getf_variable_value("procedure", new_name, None)
+        tags = list(await db.async_getf_variable_tags("procedure", new_name, None) or [])
+        src = rename_procedure_function(value.data, tags, name, new_name)
+        if src != value.data:
+            await db.async_setf_variable_value("procedure", new_name, RR.VarValue(src, "string"), None)
 
 
 async def delete_procedure(name):
@@ -276,7 +304,7 @@ def _time_ms(t):
 
 
 async def read_variable(device, name):
-    """A procedure ("procedure") or global ("globals") with its datatype, tags and updated_on, read in one call so
+    """A procedure ("procedure") or global ("globals") with its datatype, tags, updated_on and uid, read in one call so
     that the value and its time match"""
     v = await (await _client("variable_storage")).async_getf_variable(device, name, None)
     value = v.value.data if device == "procedure" else _plain(v.value.data)
@@ -286,6 +314,7 @@ async def read_variable(device, name):
             "datatype": v.info.datatype,
             "tags": list(v.info.tags or []),
             "updated_on": _time_ms(v.info.updated_on),
+            "uid": getattr(v.info, "uid", "") or "",
         }
     )
 
@@ -297,6 +326,22 @@ _watching = False
 
 def _post_changes(msg):
     js.window.pyriVSCodeHost.variableChanges(json.dumps(msg))
+
+
+def _forwarded_changes(c, change_types):
+    """A variable change as the extension host gets it. A rename (rename_variable) is the old name's file deleted and
+    the new name's added, which is how the extension shows it"""
+    change = {
+        "type": change_types.get(c.change_type, "reset"),
+        "device": c.device,
+        "name": c.name,
+        "tags": list(c.tags or []),
+        "updated_on": _time_ms(c.updated_on),
+        "configuration": getattr(c, "configuration", "") or "",
+    }
+    if change["type"] != "renamed":
+        return [change]
+    return [dict(change, type="deleted", name=getattr(c, "old_name", "") or ""), dict(change, type="added")]
 
 
 async def watch_variable_changes():
@@ -329,17 +374,7 @@ async def watch_variable_changes():
             _post_changes({"reset": True, "changes": []})
             while True:
                 res = await gen.AsyncNext(None, None)
-                changes = [
-                    {
-                        "type": change_types.get(c.change_type, "reset"),
-                        "device": c.device,
-                        "name": c.name,
-                        "tags": list(c.tags or []),
-                        "updated_on": _time_ms(c.updated_on),
-                        "configuration": getattr(c, "configuration", "") or "",
-                    }
-                    for c in res.changes
-                ]
+                changes = [x for c in res.changes for x in _forwarded_changes(c, change_types)]
                 reset = not res.complete or any(c["type"] == "reset" for c in changes)
                 if reset or changes:
                     _post_changes({"reset": reset, "changes": changes})
