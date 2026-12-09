@@ -12,7 +12,7 @@ from RobotRaconteur.Client import RRN, RR
 from pyri.util.robotraconteur import robotraconteur_data_to_plain
 
 from . import bootstrap
-from .procedure_source import check_procedure_name, rename_in_procedure_source
+from pyri.util.procedures import check_procedure_name, rename_procedure_function
 from pyri.util.variable_storage import new_variable_definition
 
 
@@ -104,7 +104,7 @@ async def copy_procedure(name, copy_name):
     value = await db.async_getf_variable_value("procedure", name, None)
     tags = await db.async_getf_variable_tags("procedure", name, None)
     doc = await db.async_getf_variable_doc("procedure", name, None)
-    src = rename_in_procedure_source(value.data, list(tags or []), name, copy_name)
+    src = rename_procedure_function(value.data, list(tags or []), name, copy_name)
     await db.async_add_variable3(
         new_variable_definition(
             RRN,
@@ -133,7 +133,7 @@ async def rename_variable(device, name, new_name):
     if device == "procedure" and new_name != name:
         value = await db.async_getf_variable_value("procedure", new_name, None)
         tags = list(await db.async_getf_variable_tags("procedure", new_name, None) or [])
-        src = rename_in_procedure_source(value.data, tags, name, new_name)
+        src = rename_procedure_function(value.data, tags, name, new_name)
         if src != value.data:
             await db.async_setf_variable_value("procedure", new_name, RR.VarValue(src, "string"), None)
 
