@@ -44,8 +44,8 @@
         },
         "pyri.pylance": {
           "type": "boolean",
-          "default": true,
-          "description": "Let Pylance analyze PyRI's documents (user modules and procedures): sets python.analysis.supportAllPythonDocuments, and adds the extension's Python stubs (pyri.user_module and pyri_user_modules) to python.analysis.extraPaths, in the workspace settings (or the user settings without a workspace). Only when Pylance is installed."
+          "default": false,
+          "description": "Off by default. When on, let Pylance analyze PyRI's documents (user modules and procedures): sets python.analysis.supportAllPythonDocuments, and adds the extension's Python stubs (pyri.user_module and pyri_user_modules) to python.analysis.extraPaths, in the workspace settings (or the user settings without a workspace). Only when Pylance is installed."
         }
       }
     },

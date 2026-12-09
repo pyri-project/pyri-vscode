@@ -226,11 +226,12 @@ class PyriExtension {
         await this.configurePylance(dir);
     }
 
-    /** Setting pyri.pylance: let Pylance analyze the pyri: documents (python.analysis.supportAllPythonDocuments:
+    /** Setting pyri.pylance (off by default: no VS Code settings change unless the user turns it on): let Pylance analyze the pyri: documents (python.analysis.supportAllPythonDocuments:
      * it analyzes only file: documents by default) and find the stubs (python.analysis.extraPaths). In the
-     * workspace's settings, or the user's if there is no workspace. Only with Pylance installed, once a session. */
+     * workspace's settings, or the user's if there is no workspace. Only with Pylance installed, once a session
+     * (or when the setting is turned on). */
     async configurePylance(dir) {
-        if (this._pylanceConfigured || !vscode.workspace.getConfiguration("pyri").get("pylance")) return;
+        if (this._pylanceConfigured || !vscode.workspace.getConfiguration("pyri").get("pylance", false)) return;
         this._pylanceConfigured = true;
         if (!vscode.extensions.getExtension("ms-python.vscode-pylance")) return;
         const cfg = vscode.workspace.getConfiguration("python.analysis");
@@ -1153,6 +1154,10 @@ async function activate(context) {
         { supportsMultipleEditorsPerDocument: false }));
     registerTrees(ext, context);
     registerCommands(ext, context);
+    // Turning pyri.pylance on applies it now
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("pyri.pylance") && ext.loaded) ext.userModulesChanged(0);
+    }));
     ext.ready.then(() => Promise.all([ext.proceduresTree, ext.userModulesTree, ext.globalsTree, ext.devicesTree,
                                       ext.panelsTree].map(t => t.refresh())), () => {});
     // The API is for the tests (test/vscode)

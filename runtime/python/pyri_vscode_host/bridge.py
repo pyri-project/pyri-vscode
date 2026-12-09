@@ -5,7 +5,6 @@ None), and the async ones are Promises on the JS side."""
 
 import asyncio
 import json
-import re
 import traceback
 
 import js
@@ -204,8 +203,6 @@ def panel_closeable(panel_id):
 
 USER_MODULE_DEVICE = "user_module"
 USER_MODULE_TAG = "user_module:python"
-# The same rule as pyri.sandbox.user_modules.is_valid_module_name (pyri-sandbox isn't in the browser wheels)
-_module_name_re = re.compile(r"[a-z][a-z0-9_]*")
 
 NEW_USER_MODULE_SOURCE = """from pyri.user_module import sandbox_function, procedure
 
@@ -217,7 +214,10 @@ def hello():
 
 
 def check_user_module_name(name):
-    if _module_name_re.fullmatch(name or "") is None or name.endswith("_"):
+    # Imported here: pyri-common comes from the server's browser wheels, and an older one doesn't have it
+    from pyri.user_module import is_valid_module_name
+
+    if not is_valid_module_name(name or ""):
         raise ValueError(
             f'Invalid user module name "{name}": use a lowercase letter, then lowercase letters, digits and _, '
             "not ending with _"

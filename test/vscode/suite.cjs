@@ -286,6 +286,10 @@ async function run() {
                     .includes("def twice"), 10000, "the module's stub");
         assert.match(await fs.promises.readFile(path.join(ext.stubsDir, "pyri", "user_module", "__init__.pyi"), "utf8"),
                      /def sandbox_function\(/);
+        // pyri.pylance is off by default: no VS Code settings are changed
+        assert.equal(vscode.workspace.getConfiguration("pyri").get("pylance"), false);
+        const extraPaths = vscode.workspace.getConfiguration("python.analysis").inspect("extraPaths");
+        assert.equal(extraPaths?.globalValue ?? extraPaths?.workspaceValue, undefined);
         screenshot("09_user_module");
     });
     await check("user module load errors as Problems", async () => {

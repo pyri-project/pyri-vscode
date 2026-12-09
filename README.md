@@ -30,7 +30,8 @@ No `.vsix` package yet; the extension runs from this folder.
   (`File "<user_module name>", line N`), refreshed after every change to a module or procedure.
 - **Pylance for user modules**: the extension writes Python stubs to its global storage (`python-stubs/`:
   `pyri/user_module/__init__.pyi`, the API from the server's pyri-common, and `pyri_user_modules/<name>.py` for each
-  module) and, with Pylance installed and the setting `pyri.pylance` on (default), adds that folder to
+  module). With Pylance installed and the setting `pyri.pylance` turned on (it is off by default: the
+  extension changes no VS Code settings unless asked), it adds that folder to
   `python.analysis.extraPaths` and sets `python.analysis.supportAllPythonDocuments` (Pylance analyzes only `file:`
   documents otherwise), in the workspace settings, or the user settings without a workspace.
 - **Globals open as JSON in a normal editor** (`pyri:/globals/<name>.json`). Saving sets the value (string and
