@@ -951,10 +951,14 @@ function registerTrees(ext, context) {
         }
         const item = new vscode.TreeItem(g.name);
         if (g.member_of) item.id = `${g.member_of}/${g.name}`;
-        const value = JSON.stringify(g.value);
+        // A large value (such as an image) comes as a summary, not the value
+        const value = g.summary ?? JSON.stringify(g.value);
         item.description = `${value.length > 40 ? value.slice(0, 40) + "…" : value}  (${g.datatype})`;
-        item.tooltip = new vscode.MarkdownString(`**${g.name}** (${g.datatype})\n\n${g.doc ?? ""}` +
-            (g.tags?.length ? `\n\nTags: ${g.tags.map(t => "`" + t + "`").join(" ")}` : "")).appendCodeblock(JSON.stringify(g.value, null, 2), "json");
+        const tooltip = new vscode.MarkdownString(`**${g.name}** (${g.datatype})\n\n${g.doc ?? ""}` +
+            (g.tags?.length ? `\n\nTags: ${g.tags.map(t => "`" + t + "`").join(" ")}` : ""));
+        if (g.summary) tooltip.appendMarkdown(`\n\n${g.summary}`);
+        else tooltip.appendCodeblock(JSON.stringify(g.value, null, 2), "json");
+        item.tooltip = tooltip;
         item.contextValue = "pyriGlobal";
         item.iconPath = new vscode.ThemeIcon("symbol-variable");
         item.command = { command: "pyri.editGlobal", title: "Edit Value", arguments: [g] };

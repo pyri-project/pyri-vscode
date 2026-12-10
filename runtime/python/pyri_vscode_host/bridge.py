@@ -36,11 +36,62 @@ def _var_consts(var_storage):
     return c["VariablePersistence"], c["VariableProtectionLevel"]
 
 
+def _json_safe(v):
+    """v with only what json.dumps takes. robotraconteur_data_to_plain leaves numpy values inside the tuples of
+    structured arrays (such as the uuid of an image's data_header source), and numpy scalars"""
+    import numpy as np
+
+    if isinstance(v, dict):
+        return {str(k): _json_safe(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x) for x in v]
+    if isinstance(v, np.ndarray):
+        return _json_safe(v.tolist())
+    if isinstance(v, np.generic):
+        return _json_safe(v.item())
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return list(bytes(v))
+    if isinstance(v, float) and v != v:
+        return None
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    return repr(v)
+
+
 def _plain(v):
     try:
-        return robotraconteur_data_to_plain(v)
+        return _json_safe(robotraconteur_data_to_plain(v))
     except Exception:
         return repr(v)
+
+
+# A global value longer than this (as JSON) is summarized in the Globals tree, not sent whole: an image would send
+# its data on every refresh
+_TREE_VALUE_MAX = 2000
+
+_IMAGE_TYPES = ("com.robotraconteur.image.CompressedImage", "com.robotraconteur.image.Image")
+
+
+def _value_summary(datatype, value):
+    """A short text for a value too large for the Globals tree"""
+    import numpy as np
+
+    if datatype in _IMAGE_TYPES and value is not None:
+        try:
+            info = value.image_info
+            data = np.asarray(value.data, dtype=np.uint8)
+            fmt = ""
+            if datatype == _IMAGE_TYPES[0]:
+                head = data[:4].tobytes()
+                fmt = " PNG" if head.startswith(b"\x89PNG") else " JPEG" if head.startswith(b"\xff\xd8\xff") else ""
+            return f"{int(info.width)} × {int(info.height)}{fmt} image, {data.size / 1024:.0f} KB"
+        except Exception:
+            pass
+    try:
+        n = np.asarray(value).size if isinstance(value, np.ndarray) else None
+    except Exception:
+        n = None
+    return f"{n} values" if n is not None else "a large value"
 
 
 # --- Procedures
@@ -326,17 +377,25 @@ async def list_globals(show_quiet=False):
 
     async def item(info, member_of=None, key=None):
         if info.name not in values:
+            # (value, summary): a large value has a summary instead
             try:
-                values[info.name] = _plain((await db.async_getf_variable_value("globals", info.name, None)).data)
+                raw = (await db.async_getf_variable_value("globals", info.name, None)).data
+                plain = _plain(raw)
+                if len(json.dumps(plain)) > _TREE_VALUE_MAX:
+                    values[info.name] = (None, _value_summary(info.datatype, raw))
+                else:
+                    values[info.name] = (plain, None)
             except Exception:
-                values[info.name] = None
+                values[info.name] = (None, None)
+        value, summary = values[info.name]
         return {
             "type": "global",
             "name": info.name,
             "datatype": info.datatype,
             "doc": info.doc,
             "tags": list(info.tags),
-            "value": values[info.name],
+            "value": value,
+            "summary": summary,
             "member_of": member_of,
             "key": key,
         }
