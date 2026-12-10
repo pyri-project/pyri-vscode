@@ -138,6 +138,51 @@ assert.equal((await call("get_global", "greeting")).value, "hi from VS Code");
 await b.set_global("greeting", JSON.stringify("hello"));
 check("list/get/set_global");
 
+// An image global, with a camera's data_header (its source's uuid is a structured array): the tree gets a summary,
+// not the image's data, and reading it gives JSON
+await rt.pyodide.runPythonAsync(`
+import numpy as np
+from RobotRaconteur.Client import RR, RRN
+from RobotRaconteurCompanion.Util.IdentifierUtil import IdentifierUtil
+from pyri.util.variable_storage import new_variable_definition
+from pyri_vscode_host.bridge import _client
+db = await _client("variable_storage")
+img = RRN.NewStructure("com.robotraconteur.image.CompressedImage", db)
+info = RRN.NewStructure("com.robotraconteur.image.ImageInfo", db)
+info.width, info.height, info.step, info.encoding = 64, 48, 0, 0x6000
+header = RRN.NewStructure("com.robotraconteur.sensordata.SensorDataHeader", db)
+header.seqno = 3
+source_info = RRN.NewStructure("com.robotraconteur.sensordata.SensorDataSourceInfo", db)
+source_info.source = IdentifierUtil(client_obj=db).CreateIdentifier("camera", "6f1c2a7e-3b4d-4c5e-8f90-a1b2c3d4e5f6")
+source_info.source_params = {}
+source_info.extended = {}
+header.source_info = source_info
+info.data_header = header
+img.image_info = info
+img.data = np.frombuffer(b"\\x89PNG\\r\\n\\x1a\\n" + bytes(range(256)) * 20, dtype=np.uint8)
+dt = "com.robotraconteur.image.CompressedImage"
+await db.async_add_variable3(new_variable_definition(RRN, db, "globals", "bridge_image", dt, RR.VarValue(img, dt),
+                                                     ["kind:image"]), True, None)
+`);
+try {
+    globals = (await call("list_globals")).filter(g => g.type === "global");
+    const image = globals.find(g => g.name === "bridge_image");
+    assert.equal(image?.value, null, JSON.stringify(image));
+    assert.match(image.summary, /^64 × 48 PNG image, 5 KB$/);
+    const read = await call("read_variable", "globals", "bridge_image");
+    assert.equal(read.value.image_info.width, 64);
+    assert.equal(read.value.data.length, 8 + 256 * 20);
+    const source = read.value.image_info.data_header.source_info.source;
+    assert.equal(source.name, "camera");
+    assert.equal(JSON.stringify(source.uuid).match(/\d+/g).length, 16, JSON.stringify(source.uuid));
+} finally {
+    await rt.pyodide.runPythonAsync(`
+from pyri_vscode_host.bridge import _client
+await (await _client("variable_storage")).async_delete_variable("globals", "bridge_image", None)
+`);
+}
+check("list_globals summarizes an image; read_variable of an image with a data_header");
+
 // set_global on the other simple types (pyri.util.simple_values, shared with the WebUI Globals editors)
 await rt.pyodide.runPythonAsync(`
 import numpy as np
