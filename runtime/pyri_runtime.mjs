@@ -21,7 +21,7 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PyRI</titl
 /**
  * Events: "stylesheet" (url), "panelAdded" (info), "panelSelected" (panel_id), "loaded",
  * "loadError" ({title, details, message}), "console" (level, text), "output" ([[line, cssClass]...]),
- * "openProcedure" (name, kind), "variableChanges" ({reset, changes} or {supported: false}: bridge.watch_variable_changes).
+ * "openProcedure" (name, kind), "openImageEditor" (name), "variableChanges" ({reset, changes} or {supported: false}: bridge.watch_variable_changes).
  */
 export class PyriRuntime extends EventEmitter {
     /**
@@ -72,6 +72,7 @@ export class PyriRuntime extends EventEmitter {
             output: (json) => this.emit("output", JSON.parse(json)),
             variableChanges: (json) => this.emit("variableChanges", JSON.parse(json)),
             openProcedure: (name, kind) => this.emit("openProcedure", name, kind ?? "pyri"),
+            openImageEditor: (name) => this.emit("openImageEditor", String(name)),
             // VSCodeWebUIBrowser.save_file and open_file: the host's file dialogs (fileDialogs, set by the
             // extension). saveFile resolves to true if saved; openFile to {name, data: Uint8Array} or null
             saveFile: (filename, data, mimeType) => this.fileDialogs

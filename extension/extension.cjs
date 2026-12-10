@@ -13,6 +13,7 @@ const { pathToFileURL } = require("node:url");
 
 const repo = path.dirname(__dirname);
 const { BlocklyEditorProvider, VIEW_TYPE: BLOCKLY_VIEW_TYPE } = require("./blockly_editor.cjs");
+const { ImageEditorProvider, VIEW_TYPE: IMAGE_VIEW_TYPE } = require("./image_editor.cjs");
 const runtimeUrl = (f) => pathToFileURL(path.join(repo, "runtime", f)).href;
 
 // PyRI panels that have a native VS Code replacement: not opened as tabs unless asked for (Show Panel)
@@ -85,6 +86,9 @@ class PyriExtension {
             });
             rt.on("output", (lines) => { for (const [line] of lines) this.output.appendLine(line); });
             rt.on("openProcedure", (name, kind) => this.openProcedureEditor(name, kind));
+            // pyri-vision's image dialogs (VSCodeWebUIBrowser.open_image_editor)
+            rt.on("openImageEditor", (name) => this.openImageEditor(name).catch(e =>
+                vscode.window.showErrorMessage(`PyRI: could not open image ${name}: ${e.message}`)));
             rt.on("panelAdded", (info) => {
                 this.panelsTree?.refresh();
                 // Golden Layout shows a panel added after loading (an editor the user opened): open its tab
@@ -145,6 +149,10 @@ class PyriExtension {
             const type = c.type === "added" ? vscode.FileChangeType.Created
                 : c.type === "deleted" ? vscode.FileChangeType.Deleted : vscode.FileChangeType.Changed;
             events.push({ type, uri });
+            // An image global is also its image file (the image editor)
+            if (c.device === "globals") {
+                for (const ext of ["png", "jpg"]) events.push({ type, uri: globalImageUri(c.name, ext) });
+            }
         }
         if (events.length) this.fs.emitter.fire(events);
         if (msg.reset || msg.changes.some(c => c.device === "procedure")) this.proceduresTree?.refresh(true);
@@ -322,6 +330,17 @@ class PyriExtension {
         }
         const doc = await vscode.workspace.openTextDocument(procedureUri(name));
         await vscode.window.showTextDocument(doc, { preview: false });
+    }
+
+    /** An image global in the image editor (extension/image_editor.cjs), as pyri:/globals/<name>.png (or .jpg) */
+    async openImageEditor(name) {
+        const ext = await this.call("global_image_format", name);
+        if (!ext) {
+            vscode.window.showErrorMessage(`PyRI: ${name} is not a PNG or JPEG image (com.robotraconteur.image.CompressedImage)`);
+            return;
+        }
+        await vscode.commands.executeCommand("vscode.openWith", globalImageUri(name, ext), IMAGE_VIEW_TYPE,
+                                             { preview: false });
     }
 
     /** Open a user module's editor, at the def of one of its functions if given */
@@ -649,16 +668,20 @@ vscode.postMessage({ type: "ready" });
 const procedureUri = (name, kind = "pyri") =>
     vscode.Uri.from({ scheme: "pyri", path: `/procedures/${name}.${kind === "blockly" ? "blockly" : "py"}` });
 const globalUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/globals/${name}.json` });
+// An image global (com.robotraconteur.image.CompressedImage) as its image file: ext "png" or "jpg", its format
+const globalImageUri = (name, ext) => vscode.Uri.from({ scheme: "pyri", path: `/globals/${name}.${ext}` });
+const COMPRESSED_IMAGE = "com.robotraconteur.image.CompressedImage";
 const userModuleUri = (name) => vscode.Uri.from({ scheme: "pyri", path: `/user_modules/${name}.py` });
 
 // The variable storage device of each folder
 const FOLDER_DEVICES = { procedures: "procedure", user_modules: "user_module", globals: "globals" };
-const FOLDER_EXTENSIONS = { procedures: ["py", "blockly"], user_modules: ["py"], globals: ["json"] };
+const FOLDER_EXTENSIONS = { procedures: ["py", "blockly"], user_modules: ["py"], globals: ["json", "png", "jpg"] };
 
 function parsePyriUri(uri) {
-    const m = uri.path.match(/^\/(procedures|globals|user_modules)(?:\/(.+?)\.(py|json|blockly))?$/);
+    const m = uri.path.match(/^\/(procedures|globals|user_modules)(?:\/(.+?)\.(py|json|blockly|png|jpg))?$/);
     if (!m || (m[3] && !FOLDER_EXTENSIONS[m[1]].includes(m[3]))) return null;
-    return { kind: m[1], device: FOLDER_DEVICES[m[1]], name: m[2], procedureKind: m[3] === "blockly" ? "blockly" : "pyri" };
+    return { kind: m[1], device: FOLDER_DEVICES[m[1]], name: m[2], procedureKind: m[3] === "blockly" ? "blockly" : "pyri",
+             image: m[3] === "png" || m[3] === "jpg" };
 }
 
 // A user module's name: a module of the pyri_user_modules package (pyri.sandbox.user_modules.is_valid_module_name)
@@ -695,10 +718,19 @@ class PyriFileSystem {
 
     watch() { return new vscode.Disposable(() => {}); }
 
-    /** {text, mtime} */
+    /** {text, mtime}, or {bytes, mtime} for an image global */
     async _read(uri) {
         const p = parsePyriUri(uri);
         if (!p?.name) throw vscode.FileSystemError.FileNotFound(uri);
+        if (p.image) {
+            let v;
+            try {
+                v = await this.ext.call("read_global_image", p.name);
+            } catch (e) {
+                throw vscode.FileSystemError.FileNotFound(uri);
+            }
+            return { bytes: Buffer.from(v.b64, "base64"), mtime: v.updated_on };
+        }
         let v;
         try {
             v = await this.ext.call("read_variable", p.device, p.name);
@@ -713,8 +745,8 @@ class PyriFileSystem {
         const p = parsePyriUri(uri);
         if (!p) throw vscode.FileSystemError.FileNotFound(uri);
         if (!p.name) return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 };
-        const { text, mtime } = await this._read(uri);
-        return { type: vscode.FileType.File, ctime: 0, mtime, size: Buffer.byteLength(text) };
+        const { text, bytes, mtime } = await this._read(uri);
+        return { type: vscode.FileType.File, ctime: 0, mtime, size: bytes ? bytes.length : Buffer.byteLength(text) };
     }
 
     /** After a reset (or when the change follow restarts): every open pyri: file may have changed */
@@ -748,13 +780,23 @@ class PyriFileSystem {
         return flattenGlobals(await this.ext.call("list_globals", true)).map(x => [`${x.name}.json`, vscode.FileType.File]);
     }
 
-    async readFile(uri) { return Buffer.from((await this._read(uri)).text, "utf8"); }
+    async readFile(uri) {
+        const r = await this._read(uri);
+        return r.bytes ?? Buffer.from(r.text, "utf8");
+    }
 
     async writeFile(uri, content, options) {
         const p = parsePyriUri(uri);
         if (!p?.name) throw vscode.FileSystemError.NoPermissions(uri);
         const text = Buffer.from(content).toString("utf8");
-        if (p.kind === "procedures") {
+        if (p.image) {
+            // The image editor's Save: the image global's new image (an image global isn't made by a write)
+            try {
+                await this.ext.call("write_global_image", p.name, Buffer.from(content).toString("base64"));
+            } catch (e) {
+                throw vscode.FileSystemError.NoPermissions(`Saving image ${p.name} failed: ${e.message}`);
+            }
+        } else if (p.kind === "procedures") {
             const exists = (await this.ext.call("list_procedures")).some(x => x.name === p.name);
             if (!exists) {
                 if (!options.create) throw vscode.FileSystemError.FileNotFound(uri);
@@ -1359,6 +1401,8 @@ function registerCommands(ext, context) {
         await ext.userModulesTree.refresh();
     });
     cmd("pyri.editGlobal", async (arg) => {
+        // An image opens in the image editor; other globals as JSON
+        if (arg?.datatype === COMPRESSED_IMAGE) return ext.openImageEditor(arg.name);
         const doc = await vscode.workspace.openTextDocument(globalUri(arg?.name ?? arg));
         await vscode.window.showTextDocument(doc, { preview: false });
     });
@@ -1383,6 +1427,9 @@ async function activate(context) {
     ext.blocklyEditor = new BlocklyEditorProvider(ext, repo);
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(BLOCKLY_VIEW_TYPE, ext.blocklyEditor,
         { supportsMultipleEditorsPerDocument: false }));
+    ext.imageEditor = new ImageEditorProvider(ext, repo);
+    context.subscriptions.push(vscode.window.registerCustomEditorProvider(IMAGE_VIEW_TYPE, ext.imageEditor,
+        { supportsMultipleEditorsPerDocument: false, webviewOptions: { retainContextWhenHidden: true } }));
     registerTrees(ext, context);
     registerCommands(ext, context);
     // Turning pyri.pylance on applies it now
@@ -1392,7 +1439,7 @@ async function activate(context) {
     ext.ready.then(() => Promise.all([ext.proceduresTree, ext.userModulesTree, ext.globalsTree, ext.devicesTree,
                                       ext.panelsTree].map(t => t.refresh())), () => {});
     // The API is for the tests (test/vscode)
-    return { ext, ready: () => ext.ready, procedureUri, globalUri, userModuleUri, parseUserModuleDiagnostic };
+    return { ext, ready: () => ext.ready, procedureUri, globalUri, globalImageUri, userModuleUri, parseUserModuleDiagnostic };
 }
 
 function deactivate() {

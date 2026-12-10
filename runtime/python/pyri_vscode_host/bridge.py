@@ -69,7 +69,8 @@ def _plain(v):
 # its data on every refresh
 _TREE_VALUE_MAX = 2000
 
-_IMAGE_TYPES = ("com.robotraconteur.image.CompressedImage", "com.robotraconteur.image.Image")
+COMPRESSED_IMAGE = "com.robotraconteur.image.CompressedImage"
+_IMAGE_TYPES = (COMPRESSED_IMAGE, "com.robotraconteur.image.Image")
 
 
 def _value_summary(datatype, value):
@@ -377,11 +378,11 @@ async def list_globals(show_quiet=False):
 
     async def item(info, member_of=None, key=None):
         if info.name not in values:
-            # (value, summary): a large value has a summary instead
+            # (value, summary): an image or a large value has a summary instead
             try:
                 raw = (await db.async_getf_variable_value("globals", info.name, None)).data
                 plain = _plain(raw)
-                if len(json.dumps(plain)) > _TREE_VALUE_MAX:
+                if info.datatype in _IMAGE_TYPES or len(json.dumps(plain)) > _TREE_VALUE_MAX:
                     values[info.name] = (None, _value_summary(info.datatype, raw))
                 else:
                     values[info.name] = (plain, None)
@@ -564,6 +565,91 @@ async def set_global(name, value_json):
         raise Exception(f"Editing globals of type {datatype} isn't supported in VS Code yet")
     rr_value = parse_simple_value(datatype, json.loads(value_json))
     await db.async_setf_variable_value("globals", name, RR.VarValue(rr_value, datatype), None)
+
+
+# --- Image globals (com.robotraconteur.image.CompressedImage), edited in the extension's image editor
+
+
+def _image_format(data):
+    """ "png", "jpg" or None for the bytes of an image file"""
+    b = bytes(data[:8])
+    if b.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if b.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    return None
+
+
+def _image_size(b):
+    """(width, height) of PNG or JPEG bytes, from the file's header. Raises ValueError if neither"""
+    fmt = _image_format(b)
+    if fmt == "png":
+        if len(b) < 24 or b[12:16] != b"IHDR":
+            raise ValueError("The PNG image has no header")
+        return int.from_bytes(b[16:20], "big"), int.from_bytes(b[20:24], "big")
+    if fmt == "jpg":
+        i = 2
+        while i + 9 < len(b):
+            if b[i] != 0xFF:
+                i += 1
+                continue
+            marker = b[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                i += 1 if marker == 0xFF else 2
+                continue
+            # The start of frame markers (not DHT C4, JPG C8 or DAC CC) give the size
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                return int.from_bytes(b[i + 7 : i + 9], "big"), int.from_bytes(b[i + 5 : i + 7], "big")
+            i += 2 + int.from_bytes(b[i + 2 : i + 4], "big")
+        raise ValueError("The JPEG image has no size")
+    raise ValueError("The image is not a PNG or JPEG image")
+
+
+async def global_image_format(name):
+    """JSON: "png" or "jpg" if the global is an image the image editor opens (a CompressedImage of a PNG or JPEG),
+    else null"""
+    db = await _client("variable_storage")
+    info = await db.async_getf_variable_info("globals", name, None)
+    if info.datatype != COMPRESSED_IMAGE:
+        return json.dumps(None)
+    img = (await db.async_getf_variable_value("globals", name, None)).data
+    return json.dumps(_image_format(bytes(memoryview(img.data))) if img is not None else None)
+
+
+async def read_global_image(name):
+    """The image file of an image global (its PNG or JPEG bytes, base64) and its updated_on (the file's mtime)"""
+    import base64
+
+    v = await (await _client("variable_storage")).async_getf_variable("globals", name, None)
+    if v.info.datatype != COMPRESSED_IMAGE:
+        raise Exception(f"{name} is not an image (com.robotraconteur.image.CompressedImage)")
+    data = bytes(memoryview(v.value.data.data))
+    return json.dumps({"b64": base64.b64encode(data).decode("ascii"), "updated_on": _time_ms(v.info.updated_on)})
+
+
+async def write_global_image(name, b64):
+    """Replace an image global's image with a PNG or JPEG file (base64). The image's other fields, such as its
+    data_header, are kept"""
+    import base64
+
+    import numpy as np
+
+    data = base64.b64decode(b64)
+    width, height = _image_size(data)
+    db = await _client("variable_storage")
+    info = await db.async_getf_variable_info("globals", name, None)
+    if info.datatype != COMPRESSED_IMAGE:
+        raise Exception(f"{name} is not an image (com.robotraconteur.image.CompressedImage)")
+    img = (await db.async_getf_variable_value("globals", name, None)).data
+    if img.image_info is None:
+        img.image_info = RRN.NewStructure("com.robotraconteur.image.ImageInfo", db)
+    img.image_info.width = width
+    img.image_info.height = height
+    img.image_info.step = 0
+    # com.robotraconteur.image.ImageEncoding.compressed
+    img.image_info.encoding = 0x6000
+    img.data = np.frombuffer(data, dtype=np.uint8)
+    await db.async_setf_variable_value("globals", name, RR.VarValue(img, COMPRESSED_IMAGE), None)
 
 
 # --- Variables as files (the pyri: file system), and their changes

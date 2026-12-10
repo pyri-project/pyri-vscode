@@ -40,6 +40,12 @@ class VSCodeWebUIBrowser(PyriWebUIBrowser):
         self._vscode.openProcedure(procedure_name, procedure_type)
         return True
 
+    async def open_image_editor(self, variable_name):
+        # pyri-vision's image editor needs a canvas, which jsdom doesn't have: image globals open in the extension's
+        # image editor (extension/image_editor.cjs) instead. pyri-vision's dialogs use this when the core has it
+        self._vscode.openImageEditor(variable_name)
+        return True
+
     async def save_file(self, filename, data, mime_type="application/octet-stream"):
         # The extension's save dialog (window.pyriVSCodeHost.saveFile): a file in the workspace or anywhere
         from pyodide.ffi import to_js
