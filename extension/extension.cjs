@@ -33,6 +33,7 @@ class PyriExtension {
         this.overlayOwner = null;
         this.loaded = false;
         this.showQuiet = false;
+        this.showQuietDevices = false;
         // True when the variable storage sends change notifications: the procedures and globals trees then
         // refresh on changes instead of polling
         this.changeNotifications = false;
@@ -1006,10 +1007,11 @@ function registerTrees(ext, context) {
         item.command = { command: "pyri.editGlobal", title: "Edit Value", arguments: [g] };
         return item;
     }, 5000, true);
-    ext.devicesTree = new Tree(ext, async () => (await ext.call("devices")).devices, (d) => {
+    ext.devicesTree = new Tree(ext, async () => (await ext.call("devices", ext.showQuietDevices)).devices, (d) => {
         const item = new vscode.TreeItem(d.name);
         item.description = `${d.device} · ${d.status}`;
-        item.tooltip = `${d.name} (${d.device})\nStatus: ${d.status}\nState: ${d.flags || "-"}`;
+        item.tooltip = `${d.name} (${d.device})\nStatus: ${d.status}\nState: ${d.flags || "-"}` +
+            (d.tags?.length ? `\nTags: ${d.tags.join(" ")}` : "");
         const [icon, color] = STATUS_ICONS[d.status] ?? STATUS_ICONS.disconnected;
         item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(color));
         item.contextValue = "pyriDevice";
@@ -1082,6 +1084,13 @@ function registerCommands(ext, context) {
         vscode.window.setStatusBarMessage(ext.showQuiet ? "PyRI: showing quiet globals" : "PyRI: hiding quiet globals",
             3000);
         await ext.globalsTree.refresh();
+    });
+    // Quiet devices (display:quiet, such as PyRI's own services) are hidden while ready, as in the WebUI
+    cmd("pyri.toggleShowQuietDevices", async () => {
+        ext.showQuietDevices = !ext.showQuietDevices;
+        vscode.window.setStatusBarMessage(ext.showQuietDevices ? "PyRI: showing quiet devices" :
+            "PyRI: hiding quiet devices", 3000);
+        await ext.devicesTree.refresh();
     });
     cmd("pyri.refresh", () => Promise.all([ext.proceduresTree, ext.userModulesTree, ext.globalsTree, ext.devicesTree,
                                            ext.panelsTree].map(t => t.refresh())));

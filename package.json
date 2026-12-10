@@ -195,6 +195,12 @@
         "icon": "$(eye)"
       },
       {
+        "command": "pyri.toggleShowQuietDevices",
+        "title": "Show Quiet Devices",
+        "category": "PyRI",
+        "icon": "$(eye)"
+      },
+      {
         "command": "pyri.showPanel",
         "title": "Show Panel...",
         "category": "PyRI",
@@ -226,6 +232,11 @@
         {
           "command": "pyri.toggleShowQuiet",
           "when": "view == pyri.globals",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pyri.toggleShowQuietDevices",
+          "when": "view == pyri.devices",
           "group": "navigation@1"
         },
         {
