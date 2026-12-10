@@ -381,6 +381,22 @@
           }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "pyri.imageEditor",
+        "displayName": "PyRI Image Editor",
+        "selector": [
+          {
+            "filenamePattern": "*.png"
+          },
+          {
+            "filenamePattern": "*.jpg"
+          },
+          {
+            "filenamePattern": "*.jpeg"
+          }
+        ],
+        "priority": "option"
       }
     ]
   }

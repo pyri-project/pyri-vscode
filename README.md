@@ -36,6 +36,13 @@ No `.vsix` package yet; the extension runs from this folder.
   documents otherwise), in the workspace settings, or the user settings without a workspace.
 - **Globals open as JSON in a normal editor** (`pyri:/globals/<name>.json`). Saving sets the value (string and
   numeric types).
+- **Image globals open in an image editor** (`pyri:/globals/<name>.png` or `.jpg`, a custom editor running
+  pyri-vision's TOAST UI Image Editor in the webview): crop, flip, rotate, resize, draw, shapes, icons, text, masks
+  and filters. Ctrl+S saves the image back to the global (PNG or JPEG, as the URI says; the data header is kept),
+  Save As writes a file, and Revert and hot exit work as for other editors (undo is the editor's own toolbar
+  undo, not VS Code's). Edit on an image global in the
+  Globals tree opens it, and so do pyri-vision's edit and new image dialogs in the mirrored panels. The tree shows
+  an image as its size and format, not its bytes.
 - **Globals import and export files**: Export from the Globals title bar (all globals) or a global's or bundle's
   menu (the selected ones; select several with Ctrl/Shift), Import from the title bar. Formats come from the
   variable storage's format plugins: Robot Raconteur JSON (numbers as JSON, or exact as `$b64value`), txt and csv
@@ -98,6 +105,10 @@ Settings: `pyri.serverUrl` (default `http://localhost:8000/`, a pyri-webui-serve
 - **Blockly editor** (`extension/blockly_editor.cjs`, `media/blockly_editor.js`): a parallel JavaScript version of
   the WebUI's Blockly editor, with Blockly running in the webview. The WebUI's Blockly panel can't be mirrored: its
   workspace is an `<iframe>` that the Python component drives directly.
+- **Image editor** (`extension/image_editor.cjs`, `media/image_editor.js`): tui-image-editor needs a real canvas,
+  which jsdom doesn't have, so it runs in the webview rather than in the shared runtime. Its scripts, styles and icon
+  sprites come from the WebUI server's `/deps` and are inlined in the webview's HTML. pyri-vision's dialogs open it
+  through the `open_image_editor` hook of the core.
 - **Camera views**: in `mjpeg` mode, the image view is an `<img>` that streams from a small MJPEG server in the
   extension host (`runtime/mjpeg_server.mjs`, 127.0.0.1); the mirror carries the `<img>` to the tab. In `pixijs`
   mode, the tab runs PyRI's own `pyri_image_view.js` and PixiJS on a placeholder element (`media/image_islands.js`),

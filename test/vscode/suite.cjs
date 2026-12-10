@@ -593,6 +593,98 @@ for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "v
         ed2.panel.dispose();
         await ext.call("delete_procedure", "vscode_blockly");
     });
+    await check("image global: the image editor (Globals tree, pyri-vision's dialog), edit, save, Save As", async () => {
+        // A 64 x 48 PNG image global, with a camera's data_header (kept when the image is saved)
+        await ext.rt.pyodide.runPythonAsync(`
+import struct, zlib
+import numpy as np
+from RobotRaconteur.Client import RR, RRN
+from pyri.util.variable_storage import new_variable_definition
+from pyri_vscode_host import bootstrap
+db = bootstrap.core.device_manager.get_device_subscription("variable_storage").GetDefaultClient()
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+raw = (b"\\x00" + b"\\xff\\x00\\x00" * 32 + b"\\x00\\x00\\xff" * 32) * 48
+png = (b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0))
+       + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+img = RRN.NewStructure("com.robotraconteur.image.CompressedImage", db)
+info = RRN.NewStructure("com.robotraconteur.image.ImageInfo", db)
+info.width, info.height, info.step, info.encoding = 64, 48, 0, 0x6000
+header = RRN.NewStructure("com.robotraconteur.sensordata.SensorDataHeader", db)
+header.seqno = 5
+info.data_header = header
+img.image_info = info
+img.data = np.frombuffer(png, dtype=np.uint8)
+dt = "com.robotraconteur.image.CompressedImage"
+await db.async_add_variable3(new_variable_definition(RRN, db, "globals", "vscode_image", dt, RR.VarValue(img, dt),
+                                                     ["kind:image"]), True, None)
+`);
+        const uri = api.globalImageUri("vscode_image", "png");
+        const imageInfo = async () => (await ext.call("read_variable", "globals", "vscode_image")).value.image_info;
+        try {
+            // Even a small image shows as a summary in the Globals tree, not its bytes
+            const listed = (await ext.call("list_globals")).find(g => g.name === "vscode_image");
+            assert.match(listed?.summary ?? "", /^64 × 48 PNG image, \d+ KB$/);
+            // The Globals tree item's command
+            await vscode.commands.executeCommand("pyri.editGlobal",
+                { name: "vscode_image", datatype: "com.robotraconteur.image.CompressedImage" });
+            const ed = await until(() => ext.imageEditor.editors.get(uri.toString()), 15000, "image editor opened");
+            const loaded = await until(() => ed.state.loaded || (ed.state.errors.length && ed.state.errors), 30000, "image loaded");
+            assert.equal(ed.state.errors.length, 0, JSON.stringify(ed.state.errors));
+            assert.deepEqual([loaded.width, loaded.height], [64, 48]);
+            const tab = () => vscode.window.tabGroups.activeTabGroup.activeTab;
+            assert.equal(tab()?.input?.viewType, "pyri.imageEditor");
+            assert.ok(!tab().isDirty, "opening must not make the document dirty");
+
+            const state = await ed.state.test("rotate", { angle: 90 });
+            assert.deepEqual([state.width, state.height], [48, 64]);
+            assert.equal(state.menus, 10, "the menus: resize, crop, flip, rotate, draw, shape, icon, text, mask, filter");
+            await sleep(1000);
+            screenshot("05_image_editor");
+            assert.ok(state.icons > 0);
+            assert.deepEqual(state.unresolvedIcons, [], "the icons use the sprites in the page");
+            await until(() => tab()?.isDirty, 5000, "dirty after an edit");
+
+            await vscode.commands.executeCommand("workbench.action.files.save");
+            await until(() => !tab()?.isDirty, 15000, "saved");
+            const saved = await imageInfo();
+            assert.deepEqual([saved.width, saved.height], [48, 64]);
+            assert.equal(saved.data_header.seqno, 5, "the image's data_header is kept");
+
+            // Save As: a local JPEG
+            const jpg = vscode.Uri.file(path.join(out, "vscode_image.jpg"));
+            await ext.imageEditor.saveCustomDocumentAs(ext.imageEditor.editors.get(uri.toString()).document, jpg);
+            const bytes = fs.readFileSync(jpg.fsPath);
+            assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+
+            // A change made elsewhere reloads the open editor (it has no unsaved edits)
+            await ext.rt.pyodide.runPythonAsync(`
+from pyri_vscode_host import bridge
+import base64
+await bridge.write_global_image("vscode_image", base64.b64encode(png).decode())
+`);
+            await until(async () => (await ed.state.test("state")).width === 64, 20000, "reloaded after the change");
+            ed.panel.dispose();
+            await sleep(500);
+
+            // pyri-vision's edit dialog, from the mirrored Globals panel: VS Code's host opens this editor
+            await ext.rt.pyodide.runPythonAsync(`
+from pyri_vscode_host import bootstrap
+from pyri.vision_browser.dialogs.image_editor_dialog import do_show_edit_image_dialog
+await do_show_edit_image_dialog("vscode_image", bootstrap.core)
+`);
+            const ed2 = await until(() => ext.imageEditor.editors.get(uri.toString())?.state.loaded
+                                         && ext.imageEditor.editors.get(uri.toString()), 30000, "opened from the dialog");
+            assert.deepEqual([ed2.state.loaded.width, ed2.state.loaded.height], [64, 48]);
+            ed2.panel.dispose();
+        } finally {
+            await ext.rt.pyodide.runPythonAsync(`
+from pyri_vscode_host import bootstrap
+db = bootstrap.core.device_manager.get_device_subscription("variable_storage").GetDefaultClient()
+await db.async_delete_variable("globals", "vscode_image", None)
+`);
+        }
+    });
     await check(`camera viewer (${ext.rt.cameraView} mode) shows the sim camera, and the frames update`, async () => {
         await ext.call("open_camera_viewer", "camera");
         // Added after loading: the VS Code layout opens it as a tab
