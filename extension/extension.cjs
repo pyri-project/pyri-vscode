@@ -95,7 +95,8 @@ class PyriExtension {
                 // Golden Layout shows a panel added after loading (an editor the user opened): open its tab
                 if (this.loaded && !NATIVE_PANELS.has(info.panel_id)) this.showPanel(info.panel_id);
             });
-            rt.on("panelSelected", (id) => { if (this.loaded || !NATIVE_PANELS.has(id)) this.showPanel(id); });
+            // Golden Layout selects its initial panels (Welcome) while loading: open no tabs until the user asks
+            rt.on("panelSelected", (id) => { if (this.loaded) this.showPanel(id); });
             await rt.start();
             await rt.waitLoaded();
             this.bridge = rt.pyodide.pyimport("pyri_vscode_host.bridge");

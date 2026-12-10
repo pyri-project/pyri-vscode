@@ -62,6 +62,7 @@ No `.vsix` package yet; the extension runs from this folder.
 - The other PyRI panels (Welcome, Jogging, Main program, Cameras, camera viewers, and the Devices, Procedures,
   Globals and Output panels for comparison) open as **editor tabs** showing the PyRI components themselves: jogging,
   the program editor and the plugins' panels work as in the browser. Dialogs show in the tab they were opened from.
+  No panel tabs open at startup: open one from the Panels tree or **PyRI: Show Panel**.
 - **Camera viewers** show the live camera, in one of two modes (setting `pyri.cameraView`): `mjpeg` (default) or
   `pixijs` (PyRI's own PixiJS image view).
 - The panels follow VS Code's **font size and color theme** (dark, light or high contrast).

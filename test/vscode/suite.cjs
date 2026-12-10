@@ -93,6 +93,9 @@ async function run() {
         const ids = (await ext.panelsTree.getChildren()).map(p => p.panel_id);
         for (const id of ["welcome", "jog", "program_main_main", "devices"]) assert.ok(ids.includes(id), ids.join(","));
     });
+    await check("no panel tabs opened at startup", async () => {
+        assert.deepEqual([...ext.panels.keys()], []);
+    });
 
     // Open from the tree item's command, which goes through the WebUI's open path and the VS Code host
     let editor;
@@ -474,9 +477,6 @@ for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "v
                     "the trees drop the deleted modules");
     });
 
-    await check("Welcome panel opened as a tab at startup", async () => {
-        await until(() => ext.panels.get("welcome"), 15000, "welcome tab");
-    });
     for (const id of ["jog", "program_main_main", "camera_list", "devices"]) {
         await check(`mirrored panel tab: ${id}`, async () => {
             const view = await ext.showPanel(id);
