@@ -221,6 +221,15 @@ const robot = devs.devices.find(d => d.name === "robot");
 assert.equal(robot?.status, "ready", JSON.stringify(devs));
 check(`devices (robot: ${robot.device}, ${robot.status}, flags "${robot.flags}")`);
 
+// PyRI's own services are quiet devices (pyri.quiet, added with display:quiet): hidden while ready, unless show_quiet
+const quietDev = (await call("devices", true)).devices.find(d => d.name === "variable_storage");
+assert.ok(quietDev?.tags?.includes("display:quiet"), JSON.stringify(quietDev));
+if (quietDev.status === "ready") {
+    assert.ok(!(await call("devices")).devices.some(d => d.name === "variable_storage"));
+}
+assert.ok(!robot.tags.includes("display:quiet"), JSON.stringify(robot));
+check("quiet devices (variable_storage hidden unless show_quiet)");
+
 // The sandbox output (from the Output panel's subscription) reaches the host. The panel subscribes a few seconds
 // after loading, and only gets output printed after that: run hello_vscode until its line arrives.
 let found = false;

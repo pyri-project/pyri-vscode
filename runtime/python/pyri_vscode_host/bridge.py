@@ -773,21 +773,51 @@ async def set_current_configuration(name):
 # --- Devices
 
 
-def devices():
-    """Like the Devices panel: status and state flags from pyri.webui_browser.util"""
+# The device manager variables' tags (nickname -> tags) and when they were read: devices() reads them every few seconds
+_device_tags = {}
+_device_tags_time = 0.0
+_DEVICE_TAGS_PERIOD = 3.0
+
+
+async def _read_device_tags():
+    global _device_tags, _device_tags_time
+    import time
+
+    now = time.monotonic()
+    if now - _device_tags_time < _DEVICE_TAGS_PERIOD:
+        return _device_tags
+    _device_tags_time = now
+    try:
+        db = await _client("variable_storage")
+        infos = await db.async_query_variables_info(json.dumps({"device": "device_manager"}), None)
+        _device_tags = {i.name: list(i.tags or []) for i in infos}
+    except Exception:
+        pass
+    return _device_tags
+
+
+async def devices(show_quiet=False):
+    """Like the Devices panel: status and state flags from pyri.webui_browser.util. A quiet device (display:quiet,
+    such as PyRI's own services) is left out while it is ready, unless show_quiet"""
     from pyri.webui_browser import util
+    from pyri.util.device_tags import device_visible
 
     core = _core()
     states = core.devices_states
+    tags = await _read_device_tags()
     ret = []
     if states is not None:
         for name, s in states.devices_states.items():
+            status = util.device_status_name(states, name)
+            if not device_visible(tags.get(name), status, show_quiet):
+                continue
             ret.append(
                 {
                     "name": name,
                     "device": str(s.device.name) if s.device is not None else "",
-                    "status": util.device_status_name(states, name),
+                    "status": status,
                     "flags": util.device_state_flags(states, name),
+                    "tags": tags.get(name, []),
                 }
             )
     return json.dumps({"connected": states is not None, "devices": sorted(ret, key=lambda d: d["name"])})
