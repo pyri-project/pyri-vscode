@@ -35,8 +35,6 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      OUT_DIR: ${{ runner.temp }}/results
     steps:
     - name: Check out pyri-vscode
       uses: actions/checkout@v4
@@ -89,9 +87,9 @@ jobs:
     - name: Stack logs
       if: always()
       run: |
-        mkdir -p "$OUT_DIR"
-        podman logs pyri-vscode-stack-stack > "$OUT_DIR/stack.txt" 2>&1 || true
-        cp -r /tmp/pyri-vscode-stack-logs "$OUT_DIR/stack-logs" 2>/dev/null || true
+        mkdir -p "$RUNNER_TEMP/results"
+        podman logs pyri-vscode-stack-stack > "$RUNNER_TEMP/results/stack.txt" 2>&1 || true
+        cp -r /tmp/pyri-vscode-stack-logs "$RUNNER_TEMP/results/stack-logs" 2>/dev/null || true
         pyri-vscode/podman/stack.sh stop
     - name: Upload the logs and screenshots
       if: always()
