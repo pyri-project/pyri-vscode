@@ -1,0 +1,102 @@
+name: CI
+
+# Pushes to main, pull requests, every night (the tests use master of the PyRI repositories, so the nightly run
+# catches changes there), and by hand
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+env:
+  # The branch of the PyRI repositories to test with: the branch of the same name if a repository has one (so changes
+  # that span repositories are tested together), otherwise master
+  BRANCH: ${{ github.head_ref || github.ref_name }}
+
+jobs:
+  # The pre-commit checks (formatting, lint and file hygiene); run them locally with `pre-commit run --all-files`
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.14'
+    - name: pre-commit
+      env:
+        SKIP: no-commit-to-branch
+      run: |
+        python -m pip install pre-commit
+        pre-commit run --all-files --show-diff-on-failure
+
+  # The tests of the README's Development section, against the PyRI stack in podman (no network in the pod)
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OUT_DIR: ${{ runner.temp }}/results
+    steps:
+    - name: Check out pyri-vscode
+      uses: actions/checkout@v4
+      with:
+        path: pyri-vscode
+    - name: Check out the PyRI repositories
+      run: |
+        # The workspace layout of pyri.repos in pyri-core: the repositories side by side
+        for r in pyri-core pyri-robotics pyri-vision pyri-integration-tests; do
+          git clone -q --depth 1 --branch "$BRANCH" "https://github.com/pyri-project/$r" "$r" 2>/dev/null \
+            || git clone -q --depth 1 "https://github.com/pyri-project/$r" "$r"
+          echo "$r: $(git -C "$r" rev-parse --abbrev-ref HEAD) $(git -C "$r" log -1 --format='%h %s')"
+        done
+    # robotraconteur-json (needed by pyri-variable-storage) isn't on PyPI yet: the same pinned commit as
+    # pyri-integration-tests' CI
+    - name: Check out robotraconteur-json
+      run: |
+        git clone -q https://github.com/robotraconteur/robotraconteur_json_python robotraconteur_json_python
+        git -C robotraconteur_json_python checkout -q 6a2fc68ef73b95c95ec47214f37fd4c45bb189bd
+    - name: Install the extension's dependencies
+      working-directory: pyri-vscode
+      run: podman run --rm -v "$PWD:/w:Z" -w /w docker.io/library/node:22-bookworm-slim npm ci --no-audit --no-fund
+    # The browser image and the WebUI static data directory, as pyri-integration-tests/podman/run_tests.sh --browser
+    # sets them up; --collect-only runs none of its tests
+    - name: Build the browser image and the WebUI static data directory
+      env:
+        PYRI_TEST_OUT: ${{ runner.temp }}/results/integration-tests-setup
+      run: pyri-integration-tests/podman/run_tests.sh --browser --collect-only -q tests/browser
+    - name: Start the stack
+      id: stack
+      run: pyri-vscode/podman/stack.sh start
+    - name: Runtime, bridge and MJPEG tests (Node)
+      working-directory: pyri-vscode
+      run: |
+        for t in headless_core bridge camera_mjpeg; do
+          echo "::group::$t"
+          podman/node.sh node test/$t.mjs
+          echo "::endgroup::"
+        done
+    - name: DOM mirror test (Chromium)
+      if: (success() || failure()) && steps.stack.outcome == 'success'
+      env:
+        OUT: ${{ runner.temp }}/results/mirror
+      run: pyri-vscode/podman/run_mirror_test.sh
+    - name: VS Code test
+      if: (success() || failure()) && steps.stack.outcome == 'success'
+      env:
+        OUT: ${{ runner.temp }}/results/vscode
+      run: pyri-vscode/podman/run_vscode_test.sh
+    - name: Stack logs
+      if: always()
+      run: |
+        mkdir -p "$OUT_DIR"
+        podman logs pyri-vscode-stack-stack > "$OUT_DIR/stack.txt" 2>&1 || true
+        cp -r /tmp/pyri-vscode-stack-logs "$OUT_DIR/stack-logs" 2>/dev/null || true
+        pyri-vscode/podman/stack.sh stop
+    - name: Upload the logs and screenshots
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results
+        path: ${{ runner.temp }}/results
+        if-no-files-found: ignore

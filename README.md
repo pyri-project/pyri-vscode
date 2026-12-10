@@ -139,6 +139,9 @@ next to this repository, as in a development workspace.
      bridge API and the MJPEG stream, in Node without VS Code.
    - `podman/run_mirror_test.sh`: the DOM mirror in Chromium with Playwright, without VS Code.
 
+CI (`.github/workflows/ci.yml`) runs the pre-commit hooks and these tests on pull requests, pushes to main and every
+night, with the PyRI repositories' branch of the same name if they have one, otherwise master.
+
 To try it in a desktop VS Code: start a PyRI server on localhost:8000, either your own PyRI or the test stack with
 its ports published on 127.0.0.1 (`PUBLISH=1 podman/stack.sh start`), then run
 `code --extensionDevelopmentPath=$PWD --user-data-dir=/tmp/pyri-vscode-local`. If VS Code exits at startup with
