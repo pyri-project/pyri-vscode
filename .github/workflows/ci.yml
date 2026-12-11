@@ -65,6 +65,9 @@ jobs:
       run: pyri-integration-tests/podman/run_tests.sh --browser --collect-only -q tests/browser
     - name: Start the stack
       id: stack
+      env:
+        # The sandbox under debugpy, for the test of VS Code's Python debugger on a sandbox plugin
+        DEBUGPY_SANDBOX: "1"
       run: pyri-vscode/podman/stack.sh start
     - name: Runtime, bridge and MJPEG tests (Node)
       working-directory: pyri-vscode
@@ -83,6 +86,7 @@ jobs:
       if: (success() || failure()) && steps.stack.outcome == 'success'
       env:
         OUT: ${{ runner.temp }}/results/vscode
+        DEBUGPY_SANDBOX: "1"
       run: pyri-vscode/podman/run_vscode_test.sh
     - name: Stack logs
       if: always()

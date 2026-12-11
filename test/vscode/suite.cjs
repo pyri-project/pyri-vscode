@@ -675,10 +675,15 @@ await db.async_setf_variable_value("procedure", "vscode_blockly", RR.VarValue(js
     const waitStopped = (n, what) => until(() => stoppedEvents()[n - 1], 20000, what);
     async function attachDebugger() {
         dapMessages.length = 0;
+        // The new session (another session, such as debugpy's, may stay the active one)
+        const started = new Promise(resolve => {
+            const sub = vscode.debug.onDidStartDebugSession(s => {
+                if (s.type === "pyri") { sub.dispose(); resolve(s); }
+            });
+        });
         assert.ok(await vscode.debug.startDebugging(undefined,
             { type: "pyri", request: "attach", name: "PyRI test" }), "startDebugging failed");
-        const session = await until(() => vscode.debug.activeDebugSession?.type === "pyri" && vscode.debug.activeDebugSession,
-                                    10000, "the pyri debug session");
+        const session = await Promise.race([started, sleep(10000).then(() => { throw new Error("no pyri session"); })]);
         await until(() => dapMessages.some(m => m.type === "response" && m.command === "configurationDone"), 10000,
                     "configurationDone");
         return session;
@@ -787,6 +792,81 @@ await db.async_setf_variable_value("procedure", "vscode_blockly", RR.VarValue(js
             await ext.call("delete_procedure", name);
         }
     });
+
+    // A plugin developer's debugger: VS Code's Python debugger (ms-python.debugpy) attached to the stack's sandbox,
+    // which runs under debugpy with test/debugpy_plugin (DEBUGPY_SANDBOX=1), at the same time as the PyRI debugger
+    if (process.env.PYRI_DEBUGPY_PORT) {
+        await check("debugpy: a breakpoint in a sandbox plugin, with the PyRI debugger attached too", async () => {
+            assert.ok(vscode.extensions.getExtension("ms-python.debugpy"), "ms-python.debugpy is not installed");
+            const pluginUri = vscode.Uri.file("/w/test/debugpy_plugin/pyri_vscode_debugpy_plugin.py");
+            const pluginLine = fs.readFileSync(pluginUri.fsPath, "utf8").split("\n")
+                .findIndex(l => l.endsWith("# @plugin_bp")) + 1;
+            const debugpyMessages = [];
+            const trackerSub = vscode.debug.registerDebugAdapterTrackerFactory("debugpy", {
+                createDebugAdapterTracker: () => ({ onDidSendMessage: (m) => debugpyMessages.push(m) }),
+            });
+            const debugpyStopped = () => debugpyMessages.find(m => m.type === "event" && m.event === "stopped");
+            await ext.call("new_procedure", "vscode_debugpy", "pyri");
+            await ext.call("set_procedure", "vscode_debugpy",
+                "def vscode_debugpy():\n    a = 7\n    r = vscode_debugpy_scale(a)\n    print(r)\n");
+            const procUri = api.procedureUri("vscode_debugpy");
+            const bps = [new vscode.SourceBreakpoint(new vscode.Location(pluginUri, new vscode.Position(pluginLine - 1, 0))),
+                         new vscode.SourceBreakpoint(new vscode.Location(procUri, new vscode.Position(2, 0)))];
+            vscode.debug.addBreakpoints(bps);
+            const sessions = [];
+            try {
+                const started = new Promise(resolve => {
+                    const sub = vscode.debug.onDidStartDebugSession(s => {
+                        if (s.type === "debugpy") { sub.dispose(); resolve(s); }
+                    });
+                });
+                assert.ok(await vscode.debug.startDebugging(undefined, {
+                    type: "debugpy", request: "attach", name: "Sandbox (debugpy)", justMyCode: false,
+                    connect: { host: "127.0.0.1", port: Number(process.env.PYRI_DEBUGPY_PORT) },
+                }), "debugpy startDebugging failed");
+                const debugpySession = await started;
+                sessions.push(debugpySession);
+                await until(() => debugpyMessages.some(m => m.type === "response" && m.command === "setBreakpoints"
+                    && m.body.breakpoints?.some(b => b.verified && b.line === pluginLine)), 20000,
+                            "debugpy verified the plugin breakpoint");
+                const pyriSession = await attachDebugger();
+                sessions.push(pyriSession);
+                const running = vscode.commands.executeCommand("pyri.runProcedure", "vscode_debugpy");
+                // The PyRI breakpoint in the procedure first
+                const ev = await waitStopped(1, "PyRI stopped at the procedure line");
+                assert.equal(ev.body.reason, "breakpoint");
+                const st = await pyriSession.customRequest("stackTrace", { threadId: 1 });
+                assert.deepEqual(st.stackFrames.map(f => [f.name, f.line]), [["vscode_debugpy", 3]]);
+                await pyriSession.customRequest("continue", { threadId: 1 });
+                // Then debugpy's breakpoint in the plugin
+                const stopped = await until(debugpyStopped, 30000, "debugpy stopped in the plugin");
+                assert.equal(stopped.body.reason, "breakpoint");
+                const dst = await debugpySession.customRequest("stackTrace", { threadId: stopped.body.threadId });
+                const top = dst.stackFrames[0];
+                assert.equal(top.source.path, pluginUri.fsPath);
+                assert.equal(top.line, pluginLine);
+                assert.ok(dst.stackFrames.some(f => f.name === "vscode_debugpy"), JSON.stringify(dst.stackFrames.map(f => f.name)));
+                const { scopes } = await debugpySession.customRequest("scopes", { frameId: top.id });
+                const { variables } = await debugpySession.customRequest("variables",
+                    { variablesReference: scopes[0].variablesReference });
+                const vars = Object.fromEntries(variables.map(v => [v.name, v.value]));
+                assert.equal(vars.x, "7");
+                assert.equal(vars.scaled, "21");
+                await sleep(1000);
+                screenshot("13_debugpy_plugin_breakpoint");
+                await debugpySession.customRequest("continue", { threadId: stopped.body.threadId });
+                const res = await running;
+                assert.ok(res?.ok, JSON.stringify(res));
+                assert.deepEqual(res.printed, ["21"]);
+            } finally {
+                vscode.debug.removeBreakpoints(bps);
+                for (const s of sessions.reverse()) await vscode.debug.stopDebugging(s).catch(() => {});
+                trackerSub.dispose();
+                await ext.call("stop_all");
+                await ext.call("delete_procedure", "vscode_debugpy");
+            }
+        });
+    }
 
     await check("image global: the image editor (Globals tree, pyri-vision's dialog), edit, save, Save As", async () => {
         // A 64 x 48 PNG image global, with a camera's data_header (kept when the image is saved)

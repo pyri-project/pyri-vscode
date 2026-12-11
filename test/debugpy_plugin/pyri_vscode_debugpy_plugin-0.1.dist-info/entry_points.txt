@@ -1,0 +1,2 @@
+[pyri.plugins.sandbox_functions]
+pyri-vscode-debugpy-plugin = pyri_vscode_debugpy_plugin:get_sandbox_functions_factory
