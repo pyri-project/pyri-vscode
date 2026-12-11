@@ -14,6 +14,7 @@ const { pathToFileURL } = require("node:url");
 const repo = path.dirname(__dirname);
 const { BlocklyEditorProvider, VIEW_TYPE: BLOCKLY_VIEW_TYPE } = require("./blockly_editor.cjs");
 const { ImageEditorProvider, VIEW_TYPE: IMAGE_VIEW_TYPE } = require("./image_editor.cjs");
+const { ExecutionHighlighter } = require("./execution_highlight.cjs");
 const runtimeUrl = (f) => pathToFileURL(path.join(repo, "runtime", f)).href;
 
 // PyRI panels that have a native VS Code replacement: not opened as tabs unless asked for (Show Panel)
@@ -105,6 +106,15 @@ class PyriExtension {
             rt.on("variableChanges", (msg) => this.onVariableChanges(msg));
             Promise.resolve(this.bridge.watch_variable_changes())
                 .catch(e => this.log.warn(`Following variable changes stopped: ${e.message}`));
+            // Show where procedures run, in the procedure and user module editors
+            this.executionHighlighter = new ExecutionHighlighter(this, parsePyriUri, this.blocklyEditor);
+            this.context.subscriptions.push(this.executionHighlighter);
+            rt.on("executionState", (state) => this.executionHighlighter.update(state));
+            try {
+                if (!this.bridge.watch_execution_state()) this.log.info("The WebUI has no execution state monitor");
+            } catch (e) {
+                this.log.warn(`Following the execution state failed: ${e.message}`);
+            }
             this.css = await inlineStylesheets(rt.stylesheets);
             this.loaded = true;
             this._setStatus("$(plug) PyRI", `Connected to ${serverUrl}`);

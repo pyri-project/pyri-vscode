@@ -752,6 +752,23 @@ async def watch_variable_changes():
                     pass
 
 
+_watching_execution = False
+
+
+def watch_execution_state():
+    """Forward the sandbox's execution state (core.execution_monitor: the running procedure's lines and blocks) to the
+    extension host (pyriVSCodeHost.executionState), on each change. Returns False if the WebUI has no execution
+    monitor (an older pyri-webui-browser)"""
+    global _watching_execution
+    monitor = getattr(_core(), "execution_monitor", None)
+    if monitor is None:
+        return False
+    if not _watching_execution:
+        _watching_execution = True
+        monitor.add_listener(lambda state: js.window.pyriVSCodeHost.executionState(json.dumps(state)))
+    return True
+
+
 # --- Configurations (PLAN_0.5.md, section 4)
 
 

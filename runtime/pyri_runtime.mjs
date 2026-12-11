@@ -71,6 +71,7 @@ export class PyriRuntime extends EventEmitter {
             panelSelected: (panelId) => this.emit("panelSelected", panelId),
             output: (json) => this.emit("output", JSON.parse(json)),
             variableChanges: (json) => this.emit("variableChanges", JSON.parse(json)),
+            executionState: (json) => this.emit("executionState", JSON.parse(json)),
             openProcedure: (name, kind) => this.emit("openProcedure", name, kind ?? "pyri"),
             openImageEditor: (name) => this.emit("openImageEditor", String(name)),
             // VSCodeWebUIBrowser.save_file and open_file: the host's file dialogs (fileDialogs, set by the

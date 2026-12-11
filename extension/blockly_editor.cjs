@@ -39,7 +39,9 @@ class BlocklyEditorProvider {
     }
 
     async resolveCustomTextEditor(document, panel) {
-        const state = { loaded: null, errors: [], testResolve: null };
+        // highlight: the last execution highlight (replayed when the webview reloads); highlighted: what the webview
+        // last reported it shows, for the tests
+        const state = { loaded: null, errors: [], testResolve: null, highlight: null, highlighted: null, post: null };
         this.editors.set(document.uri.toString(), { panel, state });
         panel.webview.options = { enableScripts: true, localResourceRoots: [this.media] };
         try {
@@ -49,11 +51,14 @@ class BlocklyEditorProvider {
             throw e;
         }
 
-        const post = (m) => panel.webview.postMessage(m);
+        const post = state.post = (m) => panel.webview.postMessage(m);
         const subs = [
             panel.webview.onDidReceiveMessage(async (m) => {
                 if (m.type === "ready") {
                     post({ type: "load", text: document.getText() });
+                    if (state.highlight) post({ type: "highlight", ...state.highlight });
+                } else if (m.type === "highlighted") {
+                    state.highlighted = m;
                 } else if (m.type === "edit") {
                     if (m.text === document.getText()) return;
                     const edit = new vscode.WorkspaceEdit();
@@ -82,10 +87,23 @@ class BlocklyEditorProvider {
             subs.forEach(s => s.dispose());
             this.editors.delete(document.uri.toString());
         });
+        // A procedure may be running already
+        this.ext.executionHighlighter?.applyBlockly();
         state.testAddPrint = (text) => new Promise((resolve) => {
             state.testResolve = resolve;
             post({ type: "testAddPrint", text });
         });
+    }
+
+    /** Show the running procedure's blocks (extension/execution_highlight.cjs) in the editor of uri (a string):
+     * highlight is {kind, ids: [block ids to highlight], current: block id or null, warning: text or null} */
+    highlight(uri, highlight) {
+        const e = this.editors.get(uri);
+        if (!e) return;
+        const prev = e.state.highlight;
+        if (prev && JSON.stringify(prev) === JSON.stringify(highlight)) return;
+        e.state.highlight = highlight;
+        e.state.post?.({ type: "highlight", ...highlight });
     }
 
     _html(webview, res) {

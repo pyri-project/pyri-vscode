@@ -66,10 +66,41 @@
         }, 150);
     });
 
+    // The running procedure's blocks (BlocklyEditorProvider.highlight). The warning of an error or stop stays on its
+    // block until the next run or an edit.
+    let highlighted = false;
+    let warningBlock = null;
+    function clearWarning() {
+        if (warningBlock) {
+            workspace.getBlockById(warningBlock)?.setWarningText(null);
+            warningBlock = null;
+        }
+    }
+    function highlight(m) {
+        if (m.kind) clearWarning();
+        if (highlighted) {
+            workspace.highlightBlock(null);
+            highlighted = false;
+        }
+        const ids = (m.ids ?? []).filter(id => workspace.getBlockById(id));
+        for (const id of ids) workspace.highlightBlock(id, true);
+        highlighted = ids.length > 0;
+        if (m.warning && m.current && workspace.getBlockById(m.current)) {
+            workspace.getBlockById(m.current).setWarningText(m.warning);
+            warningBlock = m.current;
+        }
+        post({ type: "highlighted", ids, warning: warningBlock ? m.warning : null });
+    }
+    workspace.addChangeListener((e) => {
+        if (!loading && !e.isUiEvent && warningBlock) clearWarning();
+    });
+
     window.addEventListener("message", (e) => {
         const m = e.data;
         if (m.type === "load") {
             if (m.text !== lastText) load(m.text);
+        } else if (m.type === "highlight") {
+            highlight(m);
         } else if (m.type === "testAddPrint") {
             // Test hook (test/vscode/suite.cjs): add print("<text>") to the procedure, as a user dragging the
             // blocks in would. Goes through the normal change listener.

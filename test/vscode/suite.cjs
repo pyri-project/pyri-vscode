@@ -130,6 +130,52 @@ async function run() {
             return false;
         }, 30000, "procedure output");
     });
+    await check("execution highlight: the running line, the status bar, and an error's line and Problem", async () => {
+        const hl = ext.executionHighlighter;
+        assert.ok(hl, "no execution highlighter");
+        await ext.call("new_procedure", "vscode_exec", "pyri");
+        await ext.call("set_procedure", "vscode_exec",
+            "def vscode_exec():\n    print(\"start\")\n    time_wait(4)\n    print(\"end\")\n");
+        const uri = api.procedureUri("vscode_exec");
+        const ed = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false });
+        const running = vscode.commands.executeCommand("pyri.runProcedure", uri);
+        const loc = await until(() => { const l = hl.locationsFor(ed.document.uri);
+                                        return l.kind === "running" && l.current.line_number === 3 && l; },
+                                10000, "line 3 highlighted while running");
+        assert.equal(loc.current.function_name, "vscode_exec");
+        assert.match(hl.status.text, /vscode_exec:3/);
+        await sleep(500);
+        screenshot("09_execution_highlight");
+        const res = await running;
+        assert.ok(res?.ok, JSON.stringify(res));
+        await until(() => hl.locationsFor(ed.document.uri).kind === null, 10000, "highlight cleared after the run");
+
+        await ext.call("new_procedure", "vscode_exec_err", "pyri");
+        await ext.call("set_procedure", "vscode_exec_err",
+            "def vscode_exec_err():\n    x = 1\n    raise ValueError(\"boom\")\n");
+        const errUri = api.procedureUri("vscode_exec_err");
+        const errEd = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(errUri),
+                                                           { preview: false });
+        await vscode.commands.executeCommand("pyri.runProcedure", errUri);
+        const errLoc = await until(() => { const l = hl.locationsFor(errEd.document.uri); return l.kind === "error" && l; },
+                                   10000, "error highlighted");
+        assert.equal(errLoc.current.line_number, 3);
+        assert.match(errLoc.message, /boom/);
+        const diags = await until(() => hl.diagnostics.get(errUri)?.length && hl.diagnostics.get(errUri), 5000,
+                                  "the error's Problem");
+        assert.equal(diags[0].range.start.line, 2);
+        assert.match(diags[0].message, /boom/);
+        // An edit clears the Problem
+        await errEd.edit(b => b.insert(new vscode.Position(3, 0), "\n"));
+        assert.ok(!hl.diagnostics.get(errUri)?.length, "the Problem stays after an edit");
+        await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+        await vscode.window.showTextDocument(ed.document);
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+        await ext.call("delete_procedure", "vscode_exec");
+        await ext.call("delete_procedure", "vscode_exec_err");
+        // The next checks use the hello_vscode editor
+        editor = await vscode.window.showTextDocument(editor.document);
+    });
     await check("sandbox function completion and hover", async () => {
         await until(() => ext.sandboxFunctions?.size > 0, 10000, "sandbox functions");
         await editor.edit(b => b.insert(new vscode.Position(editor.document.lineCount, 0), "    robot_movej(\n    robot_mo"));
@@ -584,12 +630,39 @@ for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "v
         assert.ok(!doc.isDirty);
         assert.match(await ext.call("get_procedure", "vscode_blockly"), /Hello from Blockly/);
 
+        // A run with a 3 s wait before the print: the time_wait block is highlighted while it runs
+        await ext.rt.pyodide.runPythonAsync(`
+import json
+from pyri_vscode_host import bridge
+db = await bridge._client("variable_storage")
+src = json.loads((await db.async_getf_variable_value("procedure", "vscode_blockly", None)).data)
+def _add_wait(block):
+    stack = block.get("inputs", {}).get("STACK")
+    if stack:
+        stack["block"] = {"type": "time_wait", "id": "vscode_wait_block", "fields": {"WAIT_TIME": 3},
+                          "next": {"block": stack["block"]}}
+for b in src["blocks"]["blocks"]:
+    _add_wait(b)
+from RobotRaconteur.Client import RR
+await db.async_setf_variable_value("procedure", "vscode_blockly", RR.VarValue(json.dumps(src), "string"), None)
+`);
+        await until(() => ed.state.loaded && doc.getText().includes("vscode_wait_block"), 10000, "wait block loaded");
+        const waiting = vscode.commands.executeCommand("pyri.runProcedure", "vscode_blockly");
+        const shown = await until(() => ed.state.highlighted?.ids.includes("vscode_wait_block") && ed.state.highlighted,
+                                  10000, "time_wait block highlighted");
+        assert.equal(shown.warning, null);
+        await sleep(500);
+        screenshot("10_blockly_execution_highlight");
+        const res2 = await waiting;
+        assert.ok(res2?.ok, JSON.stringify(res2));
+        await until(() => ed.state.highlighted?.ids.length === 0, 10000, "block highlight cleared after the run");
+
         // Close and reopen: the blocks come back from variable_storage
         ed.panel.dispose();
         await sleep(500);
         await vscode.commands.executeCommand("vscode.openWith", uri, "pyri.blocklyEditor");
         const ed2 = await until(() => ext.blocklyEditor.editors.get(uri.toString())?.state.loaded && ext.blocklyEditor.editors.get(uri.toString()), 20000, "reopened");
-        assert.equal(ed2.state.loaded.blocks, 3);
+        assert.equal(ed2.state.loaded.blocks, 4);
         ed2.panel.dispose();
         await ext.call("delete_procedure", "vscode_blockly");
     });
