@@ -174,7 +174,8 @@ class ExecutionHighlighter {
             return;
         }
         const f = s.frames?.length ? s.frames[s.frames.length - 1] : null;
-        const where = f ? `${f.source_name}:${f.line_number}` : s.procedure_name;
+        // A Blockly frame's line is in the generated Python: show only the procedure
+        const where = !f ? s.procedure_name : f.block_ids.length ? f.source_name : `${f.source_name}:${f.line_number}`;
         this.status.text = s.run_state === "paused" ? `$(debug-pause) ${where}` : `$(sync~spin) ${where}`;
         this.status.tooltip = `PyRI: procedure ${s.procedure_name} is ${s.run_state}`;
         this.status.command = f ? {

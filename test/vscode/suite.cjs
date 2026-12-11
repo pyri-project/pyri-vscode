@@ -133,6 +133,7 @@ async function run() {
     await check("execution highlight: the running line, the status bar, and an error's line and Problem", async () => {
         const hl = ext.executionHighlighter;
         assert.ok(hl, "no execution highlighter");
+        await ext.call("new_procedure", "vscode_exec", "pyri");
         await ext.call("set_procedure", "vscode_exec",
             "def vscode_exec():\n    print(\"start\")\n    time_wait(4)\n    print(\"end\")\n");
         const uri = api.procedureUri("vscode_exec");
@@ -149,6 +150,7 @@ async function run() {
         assert.ok(res?.ok, JSON.stringify(res));
         await until(() => hl.locationsFor(ed.document.uri).kind === null, 10000, "highlight cleared after the run");
 
+        await ext.call("new_procedure", "vscode_exec_err", "pyri");
         await ext.call("set_procedure", "vscode_exec_err",
             "def vscode_exec_err():\n    x = 1\n    raise ValueError(\"boom\")\n");
         const errUri = api.procedureUri("vscode_exec_err");
@@ -171,7 +173,8 @@ async function run() {
         await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
         await ext.call("delete_procedure", "vscode_exec");
         await ext.call("delete_procedure", "vscode_exec_err");
-        await vscode.window.showTextDocument(editor.document);
+        // The next checks use the hello_vscode editor
+        editor = await vscode.window.showTextDocument(editor.document);
     });
     await check("sandbox function completion and hover", async () => {
         await until(() => ext.sandboxFunctions?.size > 0, 10000, "sandbox functions");
