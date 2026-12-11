@@ -7,6 +7,9 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 
 const VIEW_TYPE = "pyri.blocklyEditor";
+// The breakpoints of the Blockly procedures, {document uri: [block ids]}, kept in the workspace state as VS Code keeps
+// its text breakpoints. They apply while a PyRI debug session is attached (extension/debug_adapter.cjs).
+const BREAKPOINTS_KEY = "pyri.blocklyBreakpoints";
 
 class BlocklyEditorProvider {
     constructor(ext, repo) {
@@ -14,6 +17,19 @@ class BlocklyEditorProvider {
         this.media = vscode.Uri.file(path.join(repo, "media"));
         this.editors = new Map(); // document uri -> {panel, state}
         this._resources = null;
+    }
+
+    /** The Blockly procedures' breakpoints: {document uri: [block ids]} */
+    allBreakpoints() {
+        return { ...(this.ext.context.workspaceState.get(BREAKPOINTS_KEY) ?? {}) };
+    }
+
+    _setBreakpoints(uri, ids) {
+        const all = this.allBreakpoints();
+        if (ids.length) all[uri.toString()] = ids;
+        else delete all[uri.toString()];
+        this.ext.context.workspaceState.update(BREAKPOINTS_KEY, all);
+        this.ext.debugManager?.blocklyBreakpointsChanged(uri, ids);
     }
 
     /** Blockly, the PyRI block definitions and the toolbox, from pyri-webui-server (fetched once) */
@@ -56,7 +72,11 @@ class BlocklyEditorProvider {
             panel.webview.onDidReceiveMessage(async (m) => {
                 if (m.type === "ready") {
                     post({ type: "load", text: document.getText() });
+                    post({ type: "breakpoints", ids: this.allBreakpoints()[document.uri.toString()] ?? [] });
                     if (state.highlight) post({ type: "highlight", ...state.highlight });
+                } else if (m.type === "breakpoints") {
+                    state.breakpoints = m.ids;
+                    this._setBreakpoints(document.uri, m.ids);
                 } else if (m.type === "highlighted") {
                     state.highlighted = m;
                 } else if (m.type === "edit") {
@@ -89,6 +109,8 @@ class BlocklyEditorProvider {
         });
         // A procedure may be running already
         this.ext.executionHighlighter?.applyBlockly();
+        // Test hook: the block context menu's Add/Remove Breakpoint
+        state.testToggleBreakpoint = (id) => post({ type: "testToggleBreakpoint", id });
         state.testAddPrint = (text) => new Promise((resolve) => {
             state.testResolve = resolve;
             post({ type: "testAddPrint", text });
@@ -121,7 +143,8 @@ class BlocklyEditorProvider {
                      `script-src 'nonce-${nonce}' ${webview.cspSource}`];
         return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp.join("; ")}">
-<style>html, body { height: 100%; margin: 0; padding: 0; overflow: hidden } #blocklyDiv { position: absolute; inset: 0 }</style>
+<style>html, body { height: 100%; margin: 0; padding: 0; overflow: hidden } #blocklyDiv { position: absolute; inset: 0 }
+.pyri-breakpoint > .blocklyPath { stroke: #e51400 !important; stroke-width: 4px !important; stroke-dasharray: 6 3 }</style>
 </head><body><div id="blocklyDiv"></div>
 <script type="application/json" id="pyri-blockly-data">${data}</script>
 <script nonce="${nonce}">${blockly}</script>

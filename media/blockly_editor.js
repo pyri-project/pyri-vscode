@@ -95,10 +95,48 @@
         if (!loading && !e.isUiEvent && warningBlock) clearWarning();
     });
 
+    // Breakpoints on statement blocks (the block context menu), marked with a red dashed outline. They apply while
+    // a PyRI debug session is attached: the sandbox pauses before the block runs.
+    const breakpoints = new Set();
+    function applyBreakpoints() {
+        for (const b of workspace.getAllBlocks(false)) {
+            b.getSvgRoot()?.classList.toggle("pyri-breakpoint", breakpoints.has(b.id));
+        }
+    }
+    function toggleBreakpoint(id) {
+        if (breakpoints.has(id)) breakpoints.delete(id);
+        else breakpoints.add(id);
+        applyBreakpoints();
+        post({ type: "breakpoints", ids: [...breakpoints] });
+    }
+    const registry = Blockly.ContextMenuRegistry.registry;
+    if (!registry.getItem("pyri_toggle_breakpoint")) {
+        registry.register({
+            id: "pyri_toggle_breakpoint",
+            scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
+            // Statement blocks (and the procedure's own block, where a run starts): value blocks are part of one
+            displayText: (scope) => breakpoints.has(scope.block.id) ? "Remove Breakpoint" : "Add Breakpoint",
+            preconditionFn: (scope) => scope.block.outputConnection || scope.block.isInFlyout ? "hidden" : "enabled",
+            callback: (scope) => toggleBreakpoint(scope.block.id),
+            weight: 200,
+        });
+    }
+    // A loaded or changed workspace may have new blocks
+    workspace.addChangeListener((e) => {
+        if (e.type === Blockly.Events.BLOCK_CREATE || e.type === Blockly.Events.FINISHED_LOADING) applyBreakpoints();
+    });
+
     window.addEventListener("message", (e) => {
         const m = e.data;
         if (m.type === "load") {
             if (m.text !== lastText) load(m.text);
+            applyBreakpoints();
+        } else if (m.type === "breakpoints") {
+            breakpoints.clear();
+            for (const id of m.ids) breakpoints.add(id);
+            applyBreakpoints();
+        } else if (m.type === "testToggleBreakpoint") {
+            toggleBreakpoint(m.id);
         } else if (m.type === "highlight") {
             highlight(m);
         } else if (m.type === "testAddPrint") {

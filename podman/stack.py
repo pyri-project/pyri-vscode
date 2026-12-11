@@ -40,7 +40,12 @@ signal.signal(signal.SIGINT, stop)
 
 sim = start([shutil.which("robotraconteur-mini-training-sim"), "--headless"], "mini_sim.txt")
 util.wait_connect(util.SIM_ROBOT_URL, timeout=60, process=sim)
-core = start([shutil.which("pyri-core"), "--db-file=/tmp/pyri.db"], "pyri_core.txt")
+core_args = [shutil.which("pyri-core"), "--db-file=/tmp/pyri.db"]
+if os.environ.get("PYRI_STACK_DEBUGPY") == "1":
+    # The sandbox under debugpy, with the test plugin (stack.sh DEBUGPY_SANDBOX=1)
+    core_args.append("--debugpy-service=sandbox:5678")
+    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, ["/w/test/debugpy_plugin", os.environ.get("PYTHONPATH")]))
+core = start(core_args, "pyri_core.txt")
 device_manager = util.wait_connect(util.DEVICE_MANAGER_URL, timeout=60, process=core)
 util.wait_for(
     lambda: util.DEFAULT_DEVICES <= {d.nickname for d in device_manager.getf_active_devices()},

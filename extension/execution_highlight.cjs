@@ -94,11 +94,24 @@ class ExecutionHighlighter {
         return src ? locations(this.state, src.sourceType, src.sourceName) : locations(null);
     }
 
+    /** Apply the current state again (a debug session attached or detached) */
+    refresh() {
+        if (!this.state) return;
+        this._applyEditors(false);
+        this._applyStatus();
+    }
+
+    /** While a PyRI debug session shows a pause, VS Code draws the stack frames in text editors itself */
+    _debuggerShowsPause() {
+        return this.state?.run_state === "paused" && !!this.ext.debugManager?.attached;
+    }
+
     _applyEditors(reveal) {
+        const debuggerShows = this._debuggerShowsPause();
         for (const ed of vscode.window.visibleTextEditors) {
             const src = this._source(ed.document.uri);
             if (!src || src.blockly) continue;
-            const loc = locations(this.state, src.sourceType, src.sourceName);
+            const loc = debuggerShows ? locations(null) : locations(this.state, src.sourceType, src.sourceName);
             const doc = ed.document;
             const range = (f) => {
                 const l = f.line_number - 1;
@@ -176,8 +189,12 @@ class ExecutionHighlighter {
         const f = s.frames?.length ? s.frames[s.frames.length - 1] : null;
         // A Blockly frame's line is in the generated Python: show only the procedure
         const where = !f ? s.procedure_name : f.block_ids.length ? f.source_name : `${f.source_name}:${f.line_number}`;
-        this.status.text = s.run_state === "paused" ? `$(debug-pause) ${where}` : `$(sync~spin) ${where}`;
-        this.status.tooltip = `PyRI: procedure ${s.procedure_name} is ${s.run_state}`;
+        this.status.text = s.run_state === "paused" ? `$(debug-pause) ${where}: robot motion is not held`
+            : `$(sync~spin) ${where}`;
+        this.status.tooltip = s.run_state === "paused"
+            ? `PyRI: procedure ${s.procedure_name} is paused (${s.pause_reason}). Pausing the code does not hold `
+              + "robot motion: a move in progress runs to completion. Use Stop All to halt."
+            : `PyRI: procedure ${s.procedure_name} is ${s.run_state}`;
         this.status.command = f ? {
             title: "Show running line",
             command: f.source_type === "user_module" ? "pyri.openUserModule" : "pyri.openProcedure",

@@ -15,6 +15,7 @@ const repo = path.dirname(__dirname);
 const { BlocklyEditorProvider, VIEW_TYPE: BLOCKLY_VIEW_TYPE } = require("./blockly_editor.cjs");
 const { ImageEditorProvider, VIEW_TYPE: IMAGE_VIEW_TYPE } = require("./image_editor.cjs");
 const { ExecutionHighlighter } = require("./execution_highlight.cjs");
+const { PyriDebugManager } = require("./debug_adapter.cjs");
 const runtimeUrl = (f) => pathToFileURL(path.join(repo, "runtime", f)).href;
 
 // PyRI panels that have a native VS Code replacement: not opened as tabs unless asked for (Show Panel)
@@ -109,7 +110,10 @@ class PyriExtension {
             // Show where procedures run, in the procedure and user module editors
             this.executionHighlighter = new ExecutionHighlighter(this, parsePyriUri, this.blocklyEditor);
             this.context.subscriptions.push(this.executionHighlighter);
-            rt.on("executionState", (state) => this.executionHighlighter.update(state));
+            rt.on("executionState", (state) => {
+                this.executionHighlighter.update(state);
+                this.debugManager?.onExecutionState(state);
+            });
             try {
                 if (!this.bridge.watch_execution_state()) this.log.info("The WebUI has no execution state monitor");
             } catch (e) {
@@ -952,6 +956,10 @@ async function listProcedures(ext) {
     let modules = [];
     try {
         modules = await ext.call("module_procedures");
+        // A module that isn't stored comes from an installed Python package (an extension module, entry point
+        // pyri.user_modules): it runs, but has no pyri: file to open
+        const storedModules = new Set((await ext.call("list_user_modules")).map(m => m.name));
+        for (const p of modules) p.extensionModule = !storedModules.has(p.module);
     } catch (e) {
         ext.log.warn(`Listing the user module procedures failed: ${e.message}`);
     }
@@ -964,7 +972,7 @@ function registerTrees(ext, context) {
             // A user module's @procedure: runs as module.name; opens the module at its def
             const item = new vscode.TreeItem(p.name);
             const params = p.parameters.map(x => `${x.name}: ${x.type}`).join(", ");
-            item.description = `User module${params ? ` (${params})` : ""}`;
+            item.description = `${p.extensionModule ? "Extension module" : "User module"}${params ? ` (${params})` : ""}`;
             item.tooltip = p.doc || p.name;
             item.contextValue = p.parameters.length ? "pyriModuleProcedure.params" : "pyriModuleProcedure";
             item.iconPath = new vscode.ThemeIcon("symbol-module");
@@ -1117,7 +1125,14 @@ function registerCommands(ext, context) {
     cmd("pyri.newBlocklyProcedure", newProcedure("blockly"));
     cmd("pyri.openProcedure", async (arg) => {
         // A user module's procedure: open the module at its def
-        if (arg?.kind === "module") return ext.openUserModule(arg.module, arg.name.slice(arg.module.length + 1));
+        if (arg?.kind === "module") {
+            if (arg.extensionModule) {
+                vscode.window.showInformationMessage(`PyRI: ${arg.name} is in the extension module ${arg.module}, `
+                    + "from an installed Python package. It can be run here, and is edited in its package's source.");
+                return undefined;
+            }
+            return ext.openUserModule(arg.module, arg.name.slice(arg.module.length + 1));
+        }
         return ext.call("open_procedure_panel", procedureName(arg));
     });
     cmd("pyri.runProcedure", async (arg) => {
@@ -1452,6 +1467,9 @@ async function activate(context) {
         { supportsMultipleEditorsPerDocument: false, webviewOptions: { retainContextWhenHidden: true } }));
     registerTrees(ext, context);
     registerCommands(ext, context);
+    // The PyRI debugger (debug type "pyri")
+    ext.debugManager = new PyriDebugManager(ext, parsePyriUri);
+    ext.debugManager.register(context);
     // Turning pyri.pylance on applies it now
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("pyri.pylance") && ext.loaded) ext.userModulesChanged(0);

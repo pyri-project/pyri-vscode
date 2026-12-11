@@ -6,7 +6,10 @@
 # Reuses pyri-integration-tests' browser image (with the simulator) and its WebUI static data directory: run
 # pyri-integration-tests/podman/run_tests.sh --browser once to set them up, and again after changing a browser package.
 #
-# Usage: [PUBLISH=1] podman/stack.sh start|stop|logs
+# Usage: [PUBLISH=1] [DEBUGPY_SANDBOX=1] podman/stack.sh start|stop|logs
+# DEBUGPY_SANDBOX=1: run the sandbox under debugpy (pyri-core --debugpy-service sandbox:5678), with the sandbox
+# function plugin of test/debugpy_plugin, for the VS Code test of a plugin developer's debugger (run_vscode_test.sh
+# with DEBUGPY_SANDBOX=1)
 # Environment: PYRI_SRC_DIR (default: the parent of this repository, a workspace with the repositories of pyri.repos
 # in pyri-core), PYRI_WEBUI_STATIC
 set -eu
@@ -57,6 +60,10 @@ mkdir -p "$out"
 mounts=""
 for p in $PACKAGES; do mounts="$mounts -v $(package_dir "$p"):/src/$p:ro,Z"; done
 # shellcheck disable=SC2086
+if [ "${DEBUGPY_SANDBOX:-0}" = 1 ]; then
+    # The same path as in the VS Code test container (the repository at /w), so breakpoints match
+    mounts="$mounts -v $(dirname "$here")/test/debugpy_plugin:/w/test/debugpy_plugin:ro,Z -e PYRI_STACK_DEBUGPY=1"
+fi
 podman run -d --name "$pod-stack" --pod "$pod" --shm-size=1g $mounts -v "$here/stack.py:/stack.py:ro,Z" \
     -v "$static:/static:ro,Z" -v "$out:/out:Z" -e PYRI_WEBUI_STATIC_DATA_DIR=/static -e PACKAGES="$PACKAGES" \
     "$image" sh -euc '

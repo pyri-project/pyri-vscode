@@ -57,6 +57,15 @@ No `.vsix` package yet; the extension runs from this folder.
 - **Renaming** a procedure or global (from the tree, or as a file) keeps it the same variable (the variable storage's
   `rename_variable`), and open editors follow it. Copying or renaming a procedure renames its function too, since the
   sandbox runs the function named after the procedure.
+- **Where procedures run**: while any procedure runs in the sandbox (started from VS Code, the WebUI, the program or
+  elsewhere), the open procedure and user module editors highlight the running line or block and the calling lines,
+  the status bar shows where it is, and an error's line becomes a Problem.
+- **The PyRI debugger** (debug type `pyri`, **PyRI: Attach Debugger**): VS Code's debugger attached to the sandbox, for
+  procedures, stored user modules and Blockly procedures (right-click a block: Add Breakpoint). Breakpoints, Step
+  Over, Into and Out, Pause, the call stack, variables (Blockly frames by their Blockly names), and the Uncaught and
+  Raised Exceptions filters. Breakpoints apply only while it is attached; pausing never holds robot motion. Needs a
+  sandbox on Python 3.12+. See pyri-core's `doc/procedure_debugging.md`, which also shows how to debug plugins with
+  the Python debugger (debugpy) at the same time.
 - Procedure output goes to the **PyRI Output channel**, with a notification when a run completes. The status bar
   shows the connection and has a Stop All button.
 - The other PyRI panels (Welcome, Jogging, Main program, Cameras, camera viewers, and the Devices, Procedures,
@@ -134,7 +143,10 @@ next to this repository, as in a development workspace.
 3. Tests, each in a container in the pod:
    - `podman/run_vscode_test.sh`: VS Code (stable, under Xvfb) with the extension, running `test/vscode/suite.cjs`
      (each check prints `ok` or `FAIL`). Screenshots and logs go to `/tmp/pyri-vscode-test` (`OUT`). `CAMERA_VIEW=pixijs` tests the other
-     camera mode, and `THEME="Default Light Modern"` another color theme.
+     camera mode, and `THEME="Default Light Modern"` another color theme. With `DEBUGPY_SANDBOX=1` for both
+     `stack.sh start` and this, the stack's sandbox runs under debugpy with the plugin in `test/debugpy_plugin`, and
+     the suite also tests VS Code's Python debugger (ms-python.debugpy, in the test image) on it, next to the PyRI
+     debugger.
    - `podman/node.sh node test/headless_core.mjs`, `test/bridge.mjs`, `test/camera_mjpeg.mjs`: the runtime, the
      bridge API and the MJPEG stream, in Node without VS Code.
    - `podman/run_mirror_test.sh`: the DOM mirror in Chromium with Playwright, without VS Code.

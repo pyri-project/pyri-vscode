@@ -10,3 +10,11 @@ RUN npm init -y >/dev/null && npm install --no-audit --no-fund @vscode/test-elec
     && node -e "require('@vscode/test-electron').downloadAndUnzipVSCode({version: 'stable', cachePath: '/opt/vscode-test'}).then(p => require('fs').writeFileSync('/opt/vscode-test/executable', p))" \
     && cat /opt/vscode-test/executable
 ENV NODE_PATH=/opt/vscode-tools/node_modules
+# The Python debugger extension (ms-python.debugpy), for the test of debugging a sandbox plugin
+# (run_vscode_test.sh DEBUGPY_SANDBOX=1)
+RUN node -e "const fs = require('fs'); const exe = fs.readFileSync('/opt/vscode-test/executable', 'utf8').trim(); \
+    const [cli, ...args] = require('@vscode/test-electron').resolveCliArgsFromVSCodeExecutablePath(exe); \
+    require('child_process').execFileSync(cli, [...args.filter(a => !a.startsWith('--extensions-dir')), \
+        '--extensions-dir=/opt/vscode-extensions', '--no-sandbox', '--install-extension', 'ms-python.debugpy'], \
+        { stdio: 'inherit' })" \
+    && ls /opt/vscode-extensions

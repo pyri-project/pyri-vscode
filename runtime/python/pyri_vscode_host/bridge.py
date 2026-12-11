@@ -769,6 +769,85 @@ def watch_execution_state():
     return True
 
 
+# --- Debugging: the sandbox's debug object (tech.pyri.sandbox.PyriSandboxDebug), for extension/debug_adapter.cjs
+
+_STEP_KINDS = {"over": 0, "into": 1, "out": 2}  # tech.pyri.sandbox.DebugStepKind
+
+
+async def _debug():
+    """The sandbox's debug object. Fails if the sandbox has none (Python 3.11, an older sandbox, or debugging
+    disabled)"""
+    sandbox = await _client("sandbox")
+    if not hasattr(sandbox, "async_get_debug"):
+        raise Exception("This sandbox has no debugger: update pyri-sandbox")
+    return await sandbox.async_get_debug(None)
+
+
+def debug_execution_state():
+    """The execution state the WebUI's monitor last received (a dict as JSON), or null"""
+    monitor = getattr(_core(), "execution_monitor", None)
+    return json.dumps(monitor.state if monitor is not None else None)
+
+
+async def debug_set_breakpoints(client_id, source_type, source_name, lines_json="[]", block_ids_json="[]"):
+    """Set one client's breakpoints in one procedure or user module. Returns the verified lines (JSON)"""
+    import numpy as np
+
+    lines = np.array(json.loads(lines_json), dtype=np.int32)
+    verified = await (await _debug()).async_setf_breakpoints(
+        client_id, source_type, source_name, lines, json.loads(block_ids_json), None
+    )
+    return json.dumps([int(x) for x in verified])
+
+
+async def debug_set_exception_filters(client_id, filters_json="[]"):
+    await (await _debug()).async_setf_exception_breakpoints(client_id, json.loads(filters_json), None)
+    return "null"
+
+
+async def debug_clear_breakpoints(client_id):
+    await (await _debug()).async_clear_breakpoints(client_id, None)
+    return "null"
+
+
+async def debug_keepalive(client_id):
+    await (await _debug()).async_keepalive(client_id, None)
+    return "null"
+
+
+async def debug_pause():
+    await (await _debug()).async_pause(None)
+    return "null"
+
+
+async def debug_resume():
+    await (await _debug()).async_resume(None)
+    return "null"
+
+
+async def debug_step(kind):
+    await (await _debug()).async_step(_STEP_KINDS[kind], None)
+    return "null"
+
+
+async def debug_frame_variables(pause_id, frame_index, path):
+    """The variables of a paused frame at path (sandbox debug.getf_frame_variables), as JSON"""
+    ret = await (await _debug()).async_getf_frame_variables(int(pause_id), int(frame_index), str(path), None)
+    return json.dumps(
+        [
+            {
+                "name": str(v.name),
+                "display_name": str(v.display_name),
+                "type_name": str(v.type_name),
+                "value": str(v.value),
+                "expandable": bool(v.expandable),
+                "path": str(v.path),
+            }
+            for v in ret
+        ]
+    )
+
+
 # --- Configurations (PLAN_0.5.md, section 4)
 
 
