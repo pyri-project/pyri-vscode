@@ -15,6 +15,7 @@ const repo = path.dirname(__dirname);
 const { BlocklyEditorProvider, VIEW_TYPE: BLOCKLY_VIEW_TYPE } = require("./blockly_editor.cjs");
 const { ImageEditorProvider, VIEW_TYPE: IMAGE_VIEW_TYPE } = require("./image_editor.cjs");
 const { ExecutionHighlighter } = require("./execution_highlight.cjs");
+const { PyriDebugManager } = require("./debug_adapter.cjs");
 const runtimeUrl = (f) => pathToFileURL(path.join(repo, "runtime", f)).href;
 
 // PyRI panels that have a native VS Code replacement: not opened as tabs unless asked for (Show Panel)
@@ -109,7 +110,10 @@ class PyriExtension {
             // Show where procedures run, in the procedure and user module editors
             this.executionHighlighter = new ExecutionHighlighter(this, parsePyriUri, this.blocklyEditor);
             this.context.subscriptions.push(this.executionHighlighter);
-            rt.on("executionState", (state) => this.executionHighlighter.update(state));
+            rt.on("executionState", (state) => {
+                this.executionHighlighter.update(state);
+                this.debugManager?.onExecutionState(state);
+            });
             try {
                 if (!this.bridge.watch_execution_state()) this.log.info("The WebUI has no execution state monitor");
             } catch (e) {
@@ -1452,6 +1456,9 @@ async function activate(context) {
         { supportsMultipleEditorsPerDocument: false, webviewOptions: { retainContextWhenHidden: true } }));
     registerTrees(ext, context);
     registerCommands(ext, context);
+    // The PyRI debugger (debug type "pyri")
+    ext.debugManager = new PyriDebugManager(ext, parsePyriUri);
+    ext.debugManager.register(context);
     // Turning pyri.pylance on applies it now
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("pyri.pylance") && ext.loaded) ext.userModulesChanged(0);

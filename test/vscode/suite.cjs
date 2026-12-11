@@ -666,6 +666,128 @@ await db.async_setf_variable_value("procedure", "vscode_blockly", RR.VarValue(js
         ed2.panel.dispose();
         await ext.call("delete_procedure", "vscode_blockly");
     });
+    // The PyRI debugger (extension/debug_adapter.cjs): DAP messages from the adapter, for the checks
+    const dapMessages = [];
+    ext.context.subscriptions.push(vscode.debug.registerDebugAdapterTrackerFactory("pyri", {
+        createDebugAdapterTracker: () => ({ onDidSendMessage: (m) => dapMessages.push(m) }),
+    }));
+    const stoppedEvents = () => dapMessages.filter(m => m.type === "event" && m.event === "stopped");
+    const waitStopped = (n, what) => until(() => stoppedEvents()[n - 1], 20000, what);
+    async function attachDebugger() {
+        dapMessages.length = 0;
+        assert.ok(await vscode.debug.startDebugging(undefined,
+            { type: "pyri", request: "attach", name: "PyRI test" }), "startDebugging failed");
+        const session = await until(() => vscode.debug.activeDebugSession?.type === "pyri" && vscode.debug.activeDebugSession,
+                                    10000, "the pyri debug session");
+        await until(() => dapMessages.some(m => m.type === "response" && m.command === "configurationDone"), 10000,
+                    "configurationDone");
+        return session;
+    }
+    async function variablesOf(session, frameId) {
+        const { scopes } = await session.customRequest("scopes", { frameId });
+        const { variables } = await session.customRequest("variables",
+            { variablesReference: scopes[0].variablesReference });
+        return Object.fromEntries(variables.map(v => [v.name, v]));
+    }
+
+    await check("PyRI debugger: a user module breakpoint, the stack, variables, step out, continue, detach", async () => {
+        await ext.call("new_user_module", "vscode_dbg_mod", "from pyri.user_module import sandbox_function\n\n\n"
+            + "@sandbox_function\ndef vscode_dbg_double(value):\n    doubled = value * 2\n    return doubled\n");
+        await ext.call("new_procedure", "vscode_dbg", "pyri");
+        await ext.call("set_procedure", "vscode_dbg",
+            "def vscode_dbg():\n    a = 21\n    r = vscode_dbg_double(a)\n    print(r)\n");
+        const modUri = api.userModuleUri("vscode_dbg_mod");
+        // Line 7: return doubled
+        const bp = new vscode.SourceBreakpoint(new vscode.Location(modUri, new vscode.Position(6, 0)));
+        vscode.debug.addBreakpoints([bp]);
+        try {
+            const session = await attachDebugger();
+            await until(() => dapMessages.some(m => m.type === "response" && m.command === "setBreakpoints"
+                && m.body.breakpoints.some(b => b.verified && b.line === 7)), 10000, "the breakpoint verified");
+            const running = vscode.commands.executeCommand("pyri.runProcedure", "vscode_dbg");
+            const ev = await waitStopped(1, "stopped at the breakpoint");
+            assert.equal(ev.body.reason, "breakpoint");
+            const st = await session.customRequest("stackTrace", { threadId: 1 });
+            assert.deepEqual(st.stackFrames.map(f => [f.name, f.line]),
+                             [["vscode_dbg_mod.vscode_dbg_double", 7], ["vscode_dbg", 3]]);
+            assert.equal(vscode.Uri.parse(st.stackFrames[0].source.path).toString(), modUri.toString());
+            const v = await variablesOf(session, st.stackFrames[0].id);
+            assert.equal(v.value.value, "21");
+            assert.equal(v.doubled.value, "42");
+            assert.equal(v.doubled.type, "int");
+            assert.match(ext.executionHighlighter.status.text, /robot motion is not held/);
+            await sleep(1000);
+            screenshot("11_debugger_paused");
+            await session.customRequest("stepOut", { threadId: 1 });
+            const ev2 = await waitStopped(2, "stopped after step out");
+            assert.equal(ev2.body.reason, "step");
+            const st2 = await session.customRequest("stackTrace", { threadId: 1 });
+            assert.deepEqual(st2.stackFrames.map(f => [f.name, f.line]), [["vscode_dbg", 4]]);
+            assert.equal((await variablesOf(session, st2.stackFrames[0].id)).r.value, "42");
+            await session.customRequest("continue", { threadId: 1 });
+            const res = await running;
+            assert.ok(res?.ok, JSON.stringify(res));
+            assert.deepEqual(res.printed, ["42"]);
+            // Detached, the breakpoint no longer applies
+            await vscode.debug.stopDebugging(session);
+            await until(() => !vscode.debug.activeDebugSession, 10000, "session ended");
+            const res2 = await vscode.commands.executeCommand("pyri.runProcedure", "vscode_dbg");
+            assert.ok(res2?.ok, JSON.stringify(res2));
+        } finally {
+            vscode.debug.removeBreakpoints([bp]);
+            if (vscode.debug.activeDebugSession) await vscode.debug.stopDebugging();
+            await ext.call("stop_all");
+            await ext.call("delete_procedure", "vscode_dbg");
+            await ext.call("delete_user_module", "vscode_dbg_mod");
+        }
+    });
+
+    await check("PyRI debugger: a Blockly breakpoint, shown with the Blockly variable names", async () => {
+        const name = "vscode_dbg_blockly";
+        await ext.call("new_procedure", name, "blockly");
+        const setVar = (id, varId, num, next) => ({ type: "variables_set", id, fields: { VAR: { id: varId } },
+            inputs: { VALUE: { block: { type: "math_number", fields: { NUM: num } } } }, ...(next ? { next } : {}) });
+        await ext.call("set_procedure", name, JSON.stringify({
+            blocks: { languageVersion: 0, blocks: [{ type: "procedures_defnoreturn", id: "proc", x: 20, y: 20,
+                fields: { NAME: name },
+                inputs: { STACK: { block: setVar("set1", "v1", 5, { block: setVar("set2", "v2", 7) }) } } }] },
+            variables: [{ name: "my var", id: "v1" }, { name: "print", id: "v2" }],
+        }));
+        const uri = api.procedureUri(name, "blockly");
+        await vscode.commands.executeCommand("vscode.openWith", uri, "pyri.blocklyEditor");
+        const ed = await until(() => ext.blocklyEditor.editors.get(uri.toString())?.state.loaded
+            && ext.blocklyEditor.editors.get(uri.toString()), 20000, "Blockly editor loaded");
+        try {
+            ed.state.testToggleBreakpoint("set2");
+            await until(() => ed.state.breakpoints?.includes("set2"), 5000, "the Blockly breakpoint");
+            const session = await attachDebugger();
+            const running = vscode.commands.executeCommand("pyri.runProcedure", name);
+            const ev = await waitStopped(1, "stopped at the Blockly breakpoint");
+            assert.equal(ev.body.reason, "breakpoint");
+            const st = await session.customRequest("stackTrace", { threadId: 1 });
+            const top = st.stackFrames[0];
+            assert.equal(top.name, `${name} (block set2)`);
+            assert.equal(top.line, 0);
+            assert.ok(top.source.path.endsWith(`/procedures/${name}.blockly`), top.source.path);
+            await until(() => ed.state.highlighted?.ids.includes("set2"), 10000, "the paused block highlighted");
+            const v = await variablesOf(session, top.id);
+            assert.equal(v["my var"]?.value, "5", JSON.stringify(Object.keys(v)));
+            assert.ok(Object.keys(v).every(n => ["my var", "print"].includes(n)), JSON.stringify(Object.keys(v)));
+            await sleep(1000);
+            screenshot("12_debugger_blockly_paused");
+            await session.customRequest("continue", { threadId: 1 });
+            const res = await running;
+            assert.ok(res?.ok, JSON.stringify(res));
+            await vscode.debug.stopDebugging(session);
+        } finally {
+            if (vscode.debug.activeDebugSession) await vscode.debug.stopDebugging();
+            ed.state.testToggleBreakpoint("set2");
+            await ext.call("stop_all");
+            ed.panel.dispose();
+            await ext.call("delete_procedure", name);
+        }
+    });
+
     await check("image global: the image editor (Globals tree, pyri-vision's dialog), edit, save, Save As", async () => {
         // A 64 x 48 PNG image global, with a camera's data_header (kept when the image is saved)
         await ext.rt.pyodide.runPythonAsync(`

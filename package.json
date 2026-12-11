@@ -205,6 +205,12 @@
         "title": "Show Panel...",
         "category": "PyRI",
         "icon": "$(window)"
+      },
+      {
+        "command": "pyri.attachDebugger",
+        "title": "Attach Debugger",
+        "category": "PyRI",
+        "icon": "$(debug-alt)"
       }
     ],
     "menus": {
@@ -223,6 +229,11 @@
           "command": "pyri.stopAll",
           "when": "view == pyri.procedures",
           "group": "navigation@3"
+        },
+        {
+          "command": "pyri.attachDebugger",
+          "when": "view == pyri.procedures",
+          "group": "navigation@4"
         },
         {
           "command": "pyri.newUserModule",
@@ -408,6 +419,43 @@
           }
         ],
         "priority": "option"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "python"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "pyri",
+        "label": "PyRI Procedures",
+        "languages": [
+          "python"
+        ],
+        "configurationAttributes": {
+          "attach": {
+            "properties": {}
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "pyri",
+            "request": "attach",
+            "name": "PyRI: Attach to the sandbox"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "PyRI: Attach to the sandbox",
+            "description": "Debug PyRI procedures and user modules running in the sandbox",
+            "body": {
+              "type": "pyri",
+              "request": "attach",
+              "name": "PyRI: Attach to the sandbox"
+            }
+          }
+        ]
       }
     ]
   }
