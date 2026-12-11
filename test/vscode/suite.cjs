@@ -470,6 +470,14 @@ for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "v
         assert.equal(extraPaths?.globalValue ?? extraPaths?.workspaceValue, undefined);
         screenshot("09_user_module");
     });
+    await check("an extension module's procedure (from an installed package) opens no editor", async () => {
+        const before = vscode.window.visibleTextEditors.length;
+        const res = await vscode.commands.executeCommand("pyri.openProcedure",
+            { name: "vscode_pkg.greet", kind: "module", module: "vscode_pkg", parameters: [], extensionModule: true });
+        assert.equal(res, undefined);
+        assert.equal(vscode.window.visibleTextEditors.length, before);
+        assert.ok(!vscode.window.visibleTextEditors.some(e => e.document.uri.path.includes("vscode_pkg")));
+    });
     await check("user module load errors as Problems", async () => {
         const uri = api.userModuleUri("vscode_mod");
         const ed = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));

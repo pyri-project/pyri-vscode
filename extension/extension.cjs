@@ -956,6 +956,10 @@ async function listProcedures(ext) {
     let modules = [];
     try {
         modules = await ext.call("module_procedures");
+        // A module that isn't stored comes from an installed Python package (an extension module, entry point
+        // pyri.user_modules): it runs, but has no pyri: file to open
+        const storedModules = new Set((await ext.call("list_user_modules")).map(m => m.name));
+        for (const p of modules) p.extensionModule = !storedModules.has(p.module);
     } catch (e) {
         ext.log.warn(`Listing the user module procedures failed: ${e.message}`);
     }
@@ -968,7 +972,7 @@ function registerTrees(ext, context) {
             // A user module's @procedure: runs as module.name; opens the module at its def
             const item = new vscode.TreeItem(p.name);
             const params = p.parameters.map(x => `${x.name}: ${x.type}`).join(", ");
-            item.description = `User module${params ? ` (${params})` : ""}`;
+            item.description = `${p.extensionModule ? "Extension module" : "User module"}${params ? ` (${params})` : ""}`;
             item.tooltip = p.doc || p.name;
             item.contextValue = p.parameters.length ? "pyriModuleProcedure.params" : "pyriModuleProcedure";
             item.iconPath = new vscode.ThemeIcon("symbol-module");
@@ -1121,7 +1125,14 @@ function registerCommands(ext, context) {
     cmd("pyri.newBlocklyProcedure", newProcedure("blockly"));
     cmd("pyri.openProcedure", async (arg) => {
         // A user module's procedure: open the module at its def
-        if (arg?.kind === "module") return ext.openUserModule(arg.module, arg.name.slice(arg.module.length + 1));
+        if (arg?.kind === "module") {
+            if (arg.extensionModule) {
+                vscode.window.showInformationMessage(`PyRI: ${arg.name} is in the extension module ${arg.module}, `
+                    + "from an installed Python package. It can be run here, and is edited in its package's source.");
+                return undefined;
+            }
+            return ext.openUserModule(arg.module, arg.name.slice(arg.module.length + 1));
+        }
         return ext.call("open_procedure_panel", procedureName(arg));
     });
     cmd("pyri.runProcedure", async (arg) => {
