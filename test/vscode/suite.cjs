@@ -491,6 +491,8 @@ for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "v
         assert.equal(diags[0].range.start.line, line, JSON.stringify(diags[0].range));
         assert.match(diags[0].message, /NameError: name 'undefined_name' is not defined/);
         assert.equal(diags[0].severity, vscode.DiagnosticSeverity.Error);
+        // The sandbox sends the column: the Problem starts at undefined_name
+        assert.equal(diags[0].range.start.character, "value = ".length, JSON.stringify(diags[0].range));
         // A module importing a broken one: the Problem is on its import line, with the other module's line related
         await vscode.workspace.fs.writeFile(api.userModuleUri("vscode_user"),
                                             Buffer.from("import math\nfrom pyri_user_modules import vscode_mod\n"));
@@ -507,6 +509,18 @@ for n in ("vscode_imported", "vscode_number", "vscode_map_a", "vscode_map_b", "v
                     vscode.languages.getDiagnostics(api.userModuleUri("vscode_user")).length === 0, 15000, "Problems cleared");
         await vscode.commands.executeCommand("pyri.deleteUserModule", "vscode_user", true);
         await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+        // A Python procedure that can't be parsed: a Problem on its line
+        await ext.call("new_procedure", "vscode_bad_proc", "pyri");
+        try {
+            await ext.call("set_procedure", "vscode_bad_proc", "def vscode_bad_proc():\n    x = (\n");
+            const procUri = api.procedureUri("vscode_bad_proc");
+            const procDiags = await until(() => { const d = vscode.languages.getDiagnostics(procUri); return d.length && d; },
+                                          15000, "a Problem on vscode_bad_proc.py");
+            assert.equal(procDiags[0].range.start.line, 1, JSON.stringify(procDiags[0].range));
+            assert.match(procDiags[0].message, /Procedure "vscode_bad_proc"/);
+        } finally {
+            await ext.call("delete_procedure", "vscode_bad_proc").catch(() => {});
+        }
     });
     await check("user module: rename (editor follows), copy, delete", async () => {
         const uid = (await ext.call("read_variable", "user_module", "vscode_mod")).uid;

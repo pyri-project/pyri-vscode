@@ -109,13 +109,16 @@ check("new/list/read user module, module_procedures, run a module procedure, its
 
 await b.set_user_module(mod, "from pyri.user_module import procedure\n\n\nx = undefined_name\n");
 const diags = await call("user_module_diagnostics");
-const diag = diags.find(d => d.startsWith(`User module "${mod}" failed to load`));
+// Records: the module, line and column, with the traceback in text
+const diag = diags.find(d => d.source_type === "user_module" && d.source_name === mod);
 assert.ok(diag, JSON.stringify(diags));
-assert.match(diag, new RegExp(`File "<user_module ${mod}>", line 4`));
-assert.match(diag, /NameError: name 'undefined_name' is not defined/);
+assert.equal(diag.line, 4, JSON.stringify(diag));
+assert.equal(diag.column, "x = ".length + 1, JSON.stringify(diag));
+assert.equal(diag.message, `User module "${mod}" failed to load: NameError: name 'undefined_name' is not defined`);
+assert.match(diag.text, new RegExp(`File "<user_module ${mod}>", line 4`));
 assert.ok(!(await call("module_procedures")).some(p => p.module === mod));
 await b.set_user_module(mod, (await call("read_variable", "user_module", mod)).value.replace("x = undefined_name", "x = 1"));
-assert.ok(!(await call("user_module_diagnostics")).some(d => d.includes(`"${mod}"`)));
+assert.ok(!(await call("user_module_diagnostics")).some(d => d.source_name === mod));
 check("user_module_diagnostics");
 
 await assert.rejects(b.rename_variable("user_module", mod, "Bad_Name"), /Invalid user module name/);

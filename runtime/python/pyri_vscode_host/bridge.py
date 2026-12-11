@@ -199,8 +199,13 @@ async def delete_procedure(name):
 async def run_procedure(name):
     """Run a procedure in the sandbox, as procedure_util.run_procedure does, and return what it printed"""
     try:
+        from pyri.util.procedures import ACTION_STATUS_RUNNING
+
         gen = await (await _client("sandbox")).async_execute_procedure(name, [], None)
+        # The first status (running) only gives the run number: the next one is the result
         res = await gen.AsyncNext(None, None)
+        while res.action_status == ACTION_STATUS_RUNNING:
+            res = await gen.AsyncNext(None, None)
         await gen.AsyncClose(None)
         return json.dumps({"ok": True, "printed": list(res.printed)})
     except Exception as e:
