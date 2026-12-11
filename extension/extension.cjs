@@ -197,38 +197,40 @@ class PyriExtension {
         }, delayMs);
     }
 
-    /** The sandbox's getf_user_module_diagnostics as Problems on the module files: each message goes on the line of
-     * its module's last traceback frame (File "<user_module name>", line N), else on the first line */
+    /** The sandbox's getf_user_module_diagnostics as Problems. Each is a record: message, text, source_type
+     * ("user_module", "procedure" or null), source_name, line and column (from 1; 0 if unknown), related. Those on a
+     * user module, or on a line of a procedure, go on that file; the others go to the log. */
     async refreshDiagnostics() {
-        const messages = await this.call("user_module_diagnostics");
+        const records = await this.call("user_module_diagnostics");
         const byUri = new Map();
-        for (const msg of messages) {
-            const d = parseUserModuleDiagnostic(msg);
-            if (!d) {
-                this.log.warn(`Sandbox: ${msg}`);
+        for (const d of records) {
+            const uri = diagnosticUri(d);
+            if (!uri) {
+                this.log.warn(`Sandbox: ${d.text}`);
                 continue;
             }
-            const uri = userModuleUri(d.module);
             const doc = vscode.workspace.textDocuments.find(x => x.uri.toString() === uri.toString());
-            const range = (line) => {
-                if (doc && line < doc.lineCount) {
-                    const l = doc.lineAt(line);
-                    return new vscode.Range(line, l.firstNonWhitespaceCharacterIndex, line, l.text.length);
-                }
-                return new vscode.Range(line, 0, line, 1000);
-            };
-            const diag = new vscode.Diagnostic(range(d.line), d.message, vscode.DiagnosticSeverity.Error);
+            const line = Math.max((d.line || 1) - 1, 0);
+            let range = new vscode.Range(line, 0, line, 1000);
+            if (doc && line < doc.lineCount) {
+                const l = doc.lineAt(line);
+                const start = d.column > 0 ? Math.min(d.column - 1, l.text.length) : l.firstNonWhitespaceCharacterIndex;
+                range = new vscode.Range(line, start, line, Math.max(l.text.length, start + 1));
+            }
+            const diag = new vscode.Diagnostic(range, d.message, vscode.DiagnosticSeverity.Error);
             diag.source = "PyRI sandbox";
-            // Where it failed in the other user modules it imported
-            diag.relatedInformation = d.related.map(r => new vscode.DiagnosticRelatedInformation(
-                new vscode.Location(userModuleUri(r.module), new vscode.Range(r.line, 0, r.line, 1000)),
-                `In user module ${r.module}`));
+            // Where it failed in the other user modules or procedures it used
+            diag.relatedInformation = (d.related || []).map(r => [r, diagnosticUri({ ...r, line: r.line || 1 })])
+                .filter(([, u]) => u)
+                .map(([r, u]) => new vscode.DiagnosticRelatedInformation(
+                    new vscode.Location(u, new vscode.Range(Math.max(r.line - 1, 0), 0, Math.max(r.line - 1, 0), 1000)),
+                    `In ${r.source_type === "procedure" ? "procedure" : "user module"} ${r.source_name}`));
             if (!byUri.has(uri.toString())) byUri.set(uri.toString(), [uri, []]);
             byUri.get(uri.toString())[1].push(diag);
         }
         this.diagnostics.clear();
         for (const [uri, diags] of byUri.values()) this.diagnostics.set(uri, diags);
-        this.userModuleMessages = messages;
+        this.userModuleMessages = records;
     }
 
     /** Python stubs for Pylance, in the extension's global storage: pyri/user_module/__init__.pyi (the API of
@@ -704,22 +706,13 @@ function parsePyriUri(uri) {
 const validModuleName = (v) => /^[a-z][a-z0-9_]*$/.test(v) && !v.endsWith("_") ? null
     : "Use a lowercase letter, then lowercase letters, digits and _ (not ending with _)";
 
-/** A message of getf_user_module_diagnostics about a user module: {module, line (0-based), message, related}, or
- * null. 'User module "x" failed to load:\n<traceback>' goes on the line of x's last frame (File "<user_module x>",
- * line N), with the error (the traceback's last line) as the message; other messages go on the first line. */
-function parseUserModuleDiagnostic(msg) {
-    const m = msg.match(/^User module "([^"]+)"(?: failed to load:\n|: )?/);
-    if (!m) return null;
-    const module = m[1];
-    const frames = [...msg.matchAll(/File "<user_module ([^>]+)>", line (\d+)/g)]
-        .map(f => ({ module: f[1], line: Math.max(parseInt(f[2]) - 1, 0) }));
-    const own = frames.filter(f => f.module === module).at(-1);
-    const rest = msg.slice(m[0].length);
-    const lines = rest.split("\n").map(l => l.trimEnd()).filter(Boolean);
-    const message = msg.includes("failed to load:") ? `Failed to load: ${lines.at(-1) ?? ""}` : rest || msg;
-    // The last frame in each other module, innermost last
-    const related = [...new Map(frames.filter(f => f.module !== module).map(f => [f.module, f])).values()];
-    return { module, line: own?.line ?? 0, message, related };
+/** The file of a sandbox diagnostic record: its user module, or its procedure when it has a line (a Python procedure
+ * that can't be parsed); else null */
+function diagnosticUri(d) {
+    if (!d.source_name) return null;
+    if (d.source_type === "user_module") return userModuleUri(d.source_name);
+    if (d.source_type === "procedure" && d.line > 0) return procedureUri(d.source_name, "pyri");
+    return null;
 }
 
 // A file's mtime is its variable's updated_on, which the variable storage changes on every edit, from anywhere. So
@@ -1477,7 +1470,7 @@ async function activate(context) {
     ext.ready.then(() => Promise.all([ext.proceduresTree, ext.userModulesTree, ext.globalsTree, ext.devicesTree,
                                       ext.panelsTree].map(t => t.refresh())), () => {});
     // The API is for the tests (test/vscode)
-    return { ext, ready: () => ext.ready, procedureUri, globalUri, globalImageUri, userModuleUri, parseUserModuleDiagnostic };
+    return { ext, ready: () => ext.ready, procedureUri, globalUri, globalImageUri, userModuleUri, diagnosticUri };
 }
 
 function deactivate() {
