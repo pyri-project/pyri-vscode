@@ -53,7 +53,7 @@ jobs:
     - name: Check out robotraconteur-json
       run: |
         git clone -q https://github.com/robotraconteur/robotraconteur_json_python robotraconteur_json_python
-        git -C robotraconteur_json_python checkout -q 6a2fc68ef73b95c95ec47214f37fd4c45bb189bd
+        git -C robotraconteur_json_python checkout -q 945e3176846e8214d59afecff631bb70f9a77aa8
     - name: Install the extension's dependencies
       working-directory: pyri-vscode
       run: podman run --rm -v "$PWD:/w:Z" -w /w docker.io/library/node:22-bookworm-slim npm ci --no-audit --no-fund
